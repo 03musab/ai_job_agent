@@ -9,8 +9,13 @@ __pycache__/
 *.pyc
 *.pyo
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 .coverage
 htmlcov/
+*.egg-info/
+dist/
+build/
 
 # Database & Flask Instance Files
 *.db
@@ -53,19 +58,41 @@ node_modules/
 .qodo/
 .xgrok/
 .vscode/
+.idea/
+.cursor/
+.windsurf/
 .no-vibe/
 .kilo/
 .kilocode/
+.n8n/
+AGENTS.md
 *.skill
+*.swp
+*.bak
 
 # Marketing, Video Production, Design & Local Media (non-app)
-launch_video/
-youtube-channel/
-screenshots/
+marketing/
 design/
+n8n/
+send_launch_emails.py
+social-ad-video/
+social-ad-video-yt/
+launch_video/
+jobsnap-luminous-video*/
+.hyperframes/
+.thumbnails/
+.waveform-cache/
 *.mp4
 *.mov
 *.webm
+*.mkv
+*.avi
+*.wav
+*.mp3
+*.m4a
+*.ogg
+*.vtt
+*.srt
 *.pptx
 *.ppt
 /*.png
@@ -78,7 +105,9 @@ cloudflared.exe
 ngrok.exe
 ngrok.zip
 
-# Security Scanner Temp Artifacts
+# Internal Audit & Security Scanner Artifacts
+SECURITY_REPORT.md
+HOSTING_READINESS.md
 bandit_results.json
 pip_audit_results.json
 

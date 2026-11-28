@@ -104,7 +104,9 @@
             exportToExcel() {
                 const rows = this.filteredApplications.length > 0 ? this.filteredApplications : this.applications;
                 if (!rows || rows.length === 0) {
-                    alert('No candidates available to export.');
+                    if (window.snapyToast) {
+                        window.snapyToast('No candidates available to export yet.', { mood: 'warning', title: 'Nothing to Export' });
+                    }
                     return;
                 }
                 const headers = ['Application ID', 'Candidate Name', 'Email', 'Position', 'Company', 'Match Score (%)', 'Stage', 'Applied Date', 'Note'];
@@ -293,12 +295,56 @@
                 }
             },
 
-            async closeJob(jobId) {
-                if (!confirm('Close this job listing?')) return;
+            async closeJob(jobId, jobTitle) {
+                const label = jobTitle ? `"${jobTitle}"` : 'this job listing';
+                const confirmed = typeof window.snapyConfirm === 'function'
+                    ? await window.snapyConfirm(
+                        `Close ${label}?`,
+                        {
+                            mood: 'sad',
+                            title: 'Snapy · Close Requisition',
+                            subtext: 'This listing will be archived and removed from active requisitions and candidate feeds.',
+                            confirmText: 'Yes, Close Listing',
+                            cancelText: 'Keep Open',
+                            destructive: true,
+                            confirmIcon: 'archive'
+                        }
+                    )
+                    : true;
+                if (!confirmed) return;
                 try {
-                    const resp = await fetch('/update_job_status/' + jobId, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'status=archived' });
-                    if (resp.ok) { await this.fetchDashboard(); }
-                } catch (err) { }
+                    const resp = await fetch('/update_job_status/' + jobId, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/x-www-form-urlencoded',
+                            'Accept': 'application/json'
+                        },
+                        body: 'status=archived'
+                    });
+                    if (resp.ok) {
+                        this.activeJobs = this.activeJobs.filter(j => j.id !== jobId);
+                        await this.fetchDashboard();
+                        if (window.snapyToast) {
+                            window.snapyToast(`${jobTitle ? `"${jobTitle}"` : 'Job listing'} has been closed and archived.`, {
+                                mood: 'happy',
+                                title: 'Requisition Closed'
+                            });
+                        }
+                    } else if (window.snapyToast) {
+                        window.snapyToast('Could not close this job listing. Please try again.', {
+                            mood: 'error',
+                            title: 'Close Failed'
+                        });
+                    }
+                } catch (err) {
+                    console.error('Failed to close job:', err);
+                    if (window.snapyToast) {
+                        window.snapyToast('Network error while closing this job listing.', {
+                            mood: 'error',
+                            title: 'Close Failed'
+                        });
+                    }
+                }
             }
         };
     };
@@ -646,7 +692,7 @@
                             <a :href="'/job/' + job.id" class="font-semibold text-on-surface text-[13px] truncate block hover:text-primary transition-colors" x-text="job.title"></a>
                             <div class="font-data-mono text-[10px] text-on-surface-variant" x-text="(job.location || 'Remote') + ' · ' + (job.application_count || 0) + ' applications'"></div>
                         </div>
-                        <button @click="closeJob(job.id)" class="px-2 py-0.5 rounded border border-error/30 text-error hover:bg-error/10 font-data-mono text-[9px] uppercase">
+                        <button @click="closeJob(job.id, job.title)" class="px-2 py-0.5 rounded border border-error/30 text-error hover:bg-error/10 font-data-mono text-[9px] uppercase cursor-pointer">
                             Close
                         </button>
                     </div>

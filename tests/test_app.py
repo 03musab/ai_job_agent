@@ -59,9 +59,9 @@ class AIJobAgentTestCase(unittest.TestCase):
         with patch('app._send_email_verification_email') as send_verification:
             resp = self.client.post('/register', data={
                 'username': 'tester',
-                'password': 'password123',
+                'password': 'Password123',
                 'email': 'tester@example.com',
-                'confirm_password': 'password123'
+                'confirm_password': 'Password123'
             })
             self.assertEqual(resp.status_code, 200)
             self.assertIn(b'Check your email', resp.data)
@@ -71,7 +71,7 @@ class AIJobAgentTestCase(unittest.TestCase):
             first_token = send_verification.call_args.args[1]
             pending_login = self.client.post('/login', data={
                 'username': 'tester',
-                'password': 'password123',
+                'password': 'Password123',
             })
             self.assertEqual(pending_login.status_code, 200)
             self.assertIn(b'Check your email', pending_login.data)
@@ -89,7 +89,7 @@ class AIJobAgentTestCase(unittest.TestCase):
         # 2. First login after confirming the email directs to the 5-step onboarding wizard.
         resp_login = self.client.post('/login', data={
             'username': 'tester',
-            'password': 'password123'
+            'password': 'Password123'
         }, follow_redirects=True)
         self.assertIn(b'Step 1 of 5', resp_login.data)
         self.assertIn(b'How will you use AI JobSnap?', resp_login.data)
@@ -156,7 +156,8 @@ class AIJobAgentTestCase(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 302)
-        self.assertIn('/recruiter', response.headers['Location'])
+        # New recruiters must complete company verification in onboarding before accessing /recruiter
+        self.assertIn('/onboarding', response.headers['Location'])
         created_user = User.get_by_email('new.user@example.com')
         self.assertIsNotNone(created_user)
         self.assertEqual(created_user.role, 'recruiter')
@@ -271,7 +272,7 @@ class AIJobAgentTestCase(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 302)
-        self.assertIn('/recruiter', response.headers['Location'])
+        self.assertIn('/onboarding', response.headers['Location'])
         created_user = User.get_by_email('unknown@example.com')
         self.assertIsNotNone(created_user)
         self.assertEqual(created_user.role, 'recruiter')
@@ -321,10 +322,24 @@ class AIJobAgentTestCase(unittest.TestCase):
         self.assertIsNotNone(created_user)
         self.assertFalse(created_user.onboarding_completed)
 
+        # Unverified recruiter cannot complete onboarding yet
+        blocked = self.client.post('/api/onboarding/complete', json={
+            'role': 'recruiter',
+            'company_name': 'Apex Hiring AI',
+            'industry': 'Artificial Intelligence',
+            'website': 'https://apexhiring.ai',
+        })
+        self.assertEqual(blocked.status_code, 403)
+
+        # Once company is verified, onboarding completes and unlocks recruiter dashboard
+        TestJobDatabase().update_company_verification(
+            created_user.id, status='verified', method='work_email_otp', verified_domain='apexhiring.ai'
+        )
         complete = self.client.post('/api/onboarding/complete', json={
             'role': 'recruiter',
             'company_name': 'Apex Hiring AI',
             'industry': 'Artificial Intelligence',
+            'website': 'https://apexhiring.ai',
         })
         self.assertEqual(complete.status_code, 200)
         self.assertEqual(complete.get_json()['redirect_url'], '/recruiter/dashboard?tour=1')
@@ -369,20 +384,22 @@ class AIJobAgentTestCase(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 302)
-        self.assertIn('/recruiter', response.headers['Location'])
+        self.assertIn('/onboarding', response.headers['Location'])
         refreshed_user = User.get_by_email('existing.candidate@example.com')
         self.assertIsNotNone(refreshed_user)
         self.assertEqual(refreshed_user.role, 'recruiter')
 
     def test_google_signin_preserves_existing_user_role_when_role_not_selected(self):
         database = TestJobDatabase()
-        database.add_user(
+        rec_id = database.add_user(
             'existing_recruiter',
             'temporary-hash',
             role='recruiter',
             email='existing.recruiter@example.com',
             account_status='active',
         )
+        database.save_company(rec_id, {'company_name': 'Existing Co', 'website': 'https://existing.co', 'industry': 'Tech'})
+        database.update_company_verification(rec_id, status='verified', method='work_email_otp', verified_domain='existing.co')
         flow = MagicMock()
         flow.credentials.id_token = 'verified-id-token'
         with patch.dict(os.environ, {'GOOGLE_CLIENT_ID': 'test-client-id'}), patch(
@@ -426,12 +443,25 @@ class AIJobAgentTestCase(unittest.TestCase):
             self.assertEqual(first_response.status_code, 302)
             self.assertIn('/onboarding', first_response.headers['Location'])
 
-            # User selects Recruiter on Step 1 and leaves before Step 4
+            # User selects Recruiter on Step 1 -> stays in onboarding until company verified
             role_save = self.client.post('/api/onboarding/role', json={'role': 'recruiter'})
             self.assertEqual(role_save.status_code, 200)
             self.assertTrue(role_save.get_json()['success'])
+            self.assertEqual(self.client.get('/onboarding').status_code, 200)
 
-            # Re-visiting /onboarding should redirect straight to /recruiter/dashboard
+            # Once company is verified and onboarding completed, re-visiting /onboarding redirects to /recruiter/dashboard
+            u = User.get_by_email('repeat.google@example.com')
+            db = TestJobDatabase()
+            db.save_company(u.id, {'company_name': 'Repeat Corp', 'website': 'https://repeat.io', 'industry': 'Tech'})
+            db.update_company_verification(u.id, status='verified', method='work_email_otp', verified_domain='repeat.io')
+            comp = self.client.post('/api/onboarding/complete', json={
+                'role': 'recruiter',
+                'company_name': 'Repeat Corp',
+                'industry': 'Tech',
+                'website': 'https://repeat.io',
+            })
+            self.assertEqual(comp.status_code, 200)
+
             revisit = self.client.get('/onboarding')
             self.assertEqual(revisit.status_code, 302)
             self.assertIn('/recruiter', revisit.headers['Location'])
@@ -829,16 +859,16 @@ class AIJobAgentTestCase(unittest.TestCase):
         with patch('app._send_email_verification_email') as send_verification:
             self.client.post('/register', data={
                 'username': 'snaptester',
-                'password': 'password123',
+                'password': 'Password123',
                 'email': 'snaptester@example.com',
-                'confirm_password': 'password123',
+                'confirm_password': 'Password123',
             })
             token = send_verification.call_args.args[1]
             self.client.get(f'/confirm-email/{token}')
 
         login_resp = self.client.post('/login', data={
             'username': 'snaptester',
-            'password': 'password123',
+            'password': 'Password123',
         }, follow_redirects=True)
         self.assertEqual(login_resp.status_code, 200)
         self.assertNotIn(b'id="snapDockRoot"', login_resp.data)
@@ -855,7 +885,8 @@ class AIJobAgentTestCase(unittest.TestCase):
         self.assertIn(b'id="snapDockRoot"', dash_resp.data)
         self.assertIn(b'id="snapDockButton"', dash_resp.data)
         self.assertIn(b'Snapy', dash_resp.data)
-        self.assertIn(b'Ping me up if you have any doubt!', dash_resp.data)
+        self.assertIn(b'id="snapDockGreetText"', dash_resp.data)
+        self.assertIn(b'Spotted any problem or bug? Click here to report it to me!', dash_resp.data)
 
         empty_resp = self.client.post('/api/snapy/chat', json={'message': '   '})
         self.assertEqual(empty_resp.status_code, 400)
@@ -901,10 +932,15 @@ class AIJobAgentTestCase(unittest.TestCase):
             set_cookies = first_resp.headers.getlist('Set-Cookie')
             self.assertTrue(any('remember_token=' in c for c in set_cookies))
 
-            # Completing Step 1 persists role and onboarding_completed
+            # Completing Step 1 persists role; verifying company completes recruiter onboarding
             role_resp = self.client.post('/api/onboarding/role', json={'role': 'recruiter'})
             self.assertEqual(role_resp.status_code, 200)
-            self.assertIsNotNone(User.get_by_google_sub('google-sub-12345'))
+            linked_user = User.get_by_google_sub('google-sub-12345')
+            self.assertIsNotNone(linked_user)
+            db = TestJobDatabase()
+            db.save_company(linked_user.id, {'company_name': 'Return Co', 'website': 'https://return.co', 'industry': 'Tech'})
+            db.update_company_verification(linked_user.id, status='verified', method='work_email_otp', verified_domain='return.co')
+            db.complete_user_onboarding(linked_user.id, 'recruiter')
 
             # Logout and sign up/in with Google again (even via mode='register')
             self.client.get('/logout')
@@ -929,6 +965,10 @@ class AIJobAgentTestCase(unittest.TestCase):
             onboarding_completed=True,
         )
         database.save_user_details(legacy_id, {'email': 'Legacy.User@example.com', 'full_name': 'Legacy User'})
+        database.save_company(legacy_id, {'company_name': 'Legacy Corp', 'website': 'https://legacy.co', 'industry': 'Tech'})
+        database.update_company_verification(legacy_id, status='verified', method='work_email_otp', verified_domain='legacy.co')
+        database.save_company(legacy_id, {'company_name': 'Legacy Corp', 'website': 'https://legacy.co', 'industry': 'Tech'})
+        database.update_company_verification(legacy_id, status='verified', method='work_email_otp', verified_domain='legacy.co')
 
         flow = MagicMock()
         flow.credentials.id_token = 'verified-id-token'
@@ -1557,18 +1597,19 @@ class AIJobAgentTestCase(unittest.TestCase):
         self.assertEqual(len(jobs), 1)
         job_id = jobs[0]['id']
 
-        # Call assisted_apply endpoint
+        # Call assisted_apply endpoint (returns ready Copilot kit instead of dead beta notice)
         resp = self.client.post(f'/assisted_apply/{job_id}')
         self.assertEqual(resp.status_code, 200)
         payload = resp.get_json()
-        self.assertTrue(payload.get('beta'))
-        self.assertIn('Beta', payload.get('message', ''))
+        self.assertEqual(payload.get('status'), 'ready')
+        self.assertTrue((payload.get('bookmarklet_href') or '').startswith('javascript:'))
+        self.assertIn('Senior Cloud Engineer', payload.get('cover_letter', ''))
         self.assertEqual(payload.get('portal_url'), 'https://stripe.com/jobs/senior-cloud-engineer')
 
         # Calling on non-existent job returns 404
         resp_404 = self.client.post('/assisted_apply/999999')
         self.assertEqual(resp_404.status_code, 404)
-        self.assertTrue(resp_404.get_json().get('beta'))
+        self.assertEqual(resp_404.get_json().get('status'), 'error')
 
     def test_learning_path_allows_custom_role_and_loads_themed_selects(self):
         database = TestJobDatabase()
@@ -1605,7 +1646,7 @@ class AIJobAgentTestCase(unittest.TestCase):
         with patch('app._send_email_verification_email') as send_verification:
             resp = self.client.post('/register', data={
                 'email': 'nohandle.user@example.com',
-                'password': 'password123',
+                'password': 'Password123',
             })
             self.assertEqual(resp.status_code, 200)
             self.assertIn(b'Check your email', resp.data)
@@ -1621,7 +1662,7 @@ class AIJobAgentTestCase(unittest.TestCase):
 
         logged_in = self.client.post('/login', data={
             'username': 'nohandle.user@example.com',
-            'password': 'password123',
+            'password': 'Password123',
         }, follow_redirects=True)
         self.assertEqual(logged_in.status_code, 200)
         self.assertIn(b'Step 1 of 5', logged_in.data)

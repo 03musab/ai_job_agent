@@ -29,3 +29,4 @@ setuptools>=70.0.0
 gunicorn
 python-dotenv>=1.0.1
 psycopg2-binary>=2.9.9
+webauthn>=2.1.0

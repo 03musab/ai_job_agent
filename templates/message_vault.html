@@ -175,10 +175,10 @@ document.addEventListener('DOMContentLoaded', function() {
                     window.location.reload();
                 } else {
                     const result = await response.json();
-                    alert(`Error: ${result.message}`);
+                    if (window.snapyToast) window.snapyToast(result.message || 'Failed to save template.', { mood: 'error', title: 'Save Failed' });
                 }
             } catch (error) {
-                alert('Connection error occurred.');
+                if (window.snapyToast) window.snapyToast('Connection error occurred while saving.', { mood: 'error', title: 'Connection Error' });
             } finally {
                 saveBtn.disabled = false;
                 saveBtn.textContent = 'Save Template';
@@ -187,13 +187,23 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     if (templateList) {
-        templateList.addEventListener('click', function(e) {
+        templateList.addEventListener('click', async function(e) {
             const item = e.target.closest('.template-item');
             if (!item) return;
 
             if (e.target.closest('.delete-btn')) {
                 const id = e.target.closest('.delete-btn').dataset.id;
-                if (confirm('Delete this template?')) {
+                const confirmed = typeof window.snapyConfirm === 'function'
+                    ? await window.snapyConfirm('Delete this message template?', {
+                        mood: 'sad',
+                        title: 'Snapy · Delete Template',
+                        subtext: "This saved template can't be recovered once deleted.",
+                        confirmText: 'Yes, Delete',
+                        cancelText: 'Keep It',
+                        destructive: true
+                    })
+                    : true;
+                if (confirmed) {
                     deleteTemplate(id, item);
                 }
                 return;
@@ -215,11 +225,12 @@ document.addEventListener('DOMContentLoaded', function() {
             const response = await fetch(`/api/templates/${templateId}`, { method: 'DELETE' });
             if (response.ok) {
                 element.remove();
+                if (window.snapyToast) window.snapyToast('Message template deleted.', { mood: 'happy', title: 'Deleted' });
             } else {
-                alert('Failed to delete template.');
+                if (window.snapyToast) window.snapyToast('Failed to delete template.', { mood: 'error', title: 'Delete Failed' });
             }
         } catch (error) {
-            alert('Error deleting template.');
+            if (window.snapyToast) window.snapyToast('Connection error while deleting template.', { mood: 'error', title: 'Delete Failed' });
         }
     }
 

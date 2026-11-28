@@ -1,0 +1,210 @@
+{% extends "base.html" %}
+{% block title %}Company Verifications - AI JobSnap Admin{% endblock %}
+{% block content %}
+<main class="max-w-6xl mx-auto px-container-padding py-8 flex-1 flex flex-col gap-6 w-full">
+    {% include "partials/_admin_tabs.html" %}
+
+    <section class="border border-outline-variant rounded-xl p-5 bg-surface-container">
+        <div class="flex flex-wrap items-start justify-between gap-3 mb-4">
+            <div>
+                <p class="font-data-mono text-[10px] text-primary uppercase tracking-widest mb-1">Trust & Safety</p>
+                <h1 class="font-headline-lg text-on-surface text-[20px] font-bold">Recruiter Company Verifications</h1>
+                <p class="font-body-sm text-[12.5px] text-on-surface-variant mt-1">
+                    Review uploaded business documents or audit instant domain-verified companies before recruiters can publish jobs.
+                </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+                {% for st, label in [('all', 'All'), ('pending_review', 'Pending'), ('verified', 'Verified'), ('rejected', 'Rejected'), ('unverified', 'Unverified')] %}
+                <a href="{{ url_for('admin_company_verifications') if st == 'all' else url_for('admin_company_verifications', status=st) }}"
+                   class="px-2.5 py-1 rounded-lg font-data-mono text-[11px] border transition-colors {{ 'bg-primary/15 text-primary border-primary/40 font-bold' if status_filter == st else 'bg-surface border-outline-variant text-on-surface-variant hover:text-on-surface' }}">
+                    {{ label }}
+                </a>
+                {% endfor %}
+            </div>
+        </div>
+
+        {% if companies %}
+        <div class="space-y-3">
+            {% for c in companies %}
+            {% set st = c.verification_status or 'unverified' %}
+            <div class="rounded-xl border border-outline-variant bg-surface-container-lowest p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div class="space-y-1.5 min-w-0 flex-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <span class="font-headline-md text-[15px] font-bold text-on-surface">{{ c.company_name }}</span>
+                        {% if st == 'verified' %}
+                        <span class="rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 px-2 py-0.5 font-data-mono text-[10px] font-bold uppercase">Verified</span>
+                        {% elif st == 'pending_review' %}
+                        <span class="rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 px-2 py-0.5 font-data-mono text-[10px] font-bold uppercase">Pending Review</span>
+                        {% elif st == 'rejected' %}
+                        <span class="rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30 px-2 py-0.5 font-data-mono text-[10px] font-bold uppercase">Rejected</span>
+                        {% else %}
+                        <span class="rounded-full bg-slate-500/15 text-on-surface-variant border border-outline-variant px-2 py-0.5 font-data-mono text-[10px] font-bold uppercase">Unverified</span>
+                        {% endif %}
+                        {% if c.verification_method %}
+                        <span class="font-data-mono text-[10px] text-on-surface-variant">Method: {{ c.verification_method }}</span>
+                        {% endif %}
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-on-surface-variant">
+                        <span>Recruiter: <strong class="text-on-surface">@{{ c.recruiter_username }}</strong> ({{ c.recruiter_email or 'no email' }})</span>
+                        {% if c.website %}
+                        <span>Website: <a href="{{ c.website }}" target="_blank" rel="noopener noreferrer" class="text-primary hover:underline">{{ c.website }}</a></span>
+                        {% endif %}
+                        {% if c.work_email %}
+                        <span>Work Email: <strong class="text-on-surface">{{ c.work_email }}</strong></span>
+                        {% endif %}
+                        {% if c.linkedin %}
+                        <span><a href="{{ c.linkedin }}" target="_blank" rel="noopener noreferrer" class="text-primary hover:underline">LinkedIn</a></span>
+                        {% endif %}
+                    </div>
+
+                    {% if c.verification_notes %}
+                    <p class="text-[12px] text-on-surface-variant">Notes: {{ c.verification_notes }}</p>
+                    {% endif %}
+
+                    {% if c.doc_filename %}
+                    <div class="pt-1.5 flex flex-wrap items-center gap-2.5">
+                        <button type="button"
+                            data-recruiter-id="{{ c.recruiter_id }}"
+                            data-company-name="{{ c.company_name }}"
+                            onclick="window.openSafeDocPreview(this.dataset.recruiterId, this.dataset.companyName)"
+                            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary/15 text-primary border border-primary/35 font-semibold text-[12px] hover:bg-primary/25 cursor-pointer">
+                            <span class="material-symbols-outlined text-[15px]">verified_user</span>
+                            <span>Safe Preview (Flattened Image)</span>
+                        </button>
+                        <span class="inline-flex items-center gap-1 font-data-mono text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25" title="Active PDF scripts, launch actions, and embedded executables are blocked on upload">
+                            Scanned · No Active Scripts
+                        </span>
+                        {% if c.doc_sha256 %}
+                        <span class="font-data-mono text-[10px] text-on-surface-variant" title="SHA-256 fingerprint: {{ c.doc_sha256 }}">
+                            SHA-256: {{ c.doc_sha256[:12] }}…
+                        </span>
+                        {% endif %}
+                        <a href="{{ url_for('serve_company_verification_doc', recruiter_id=c.recruiter_id, filename=c.doc_filename) }}"
+                           class="inline-flex items-center gap-1 text-[11.5px] text-on-surface-variant hover:text-on-surface underline"
+                           title="Raw file download (use Safe Preview instead whenever possible)">
+                            <span class="material-symbols-outlined text-[14px]">download</span>
+                            Raw file
+                        </a>
+                    </div>
+                    {% endif %}
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2 shrink-0">
+                    {% if st != 'verified' %}
+                    <form method="POST" action="{{ url_for('admin_company_verification_decision', recruiter_id=c.recruiter_id) }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <input type="hidden" name="decision" value="approve">
+                        <button type="submit"
+                            class="px-3.5 py-2 rounded-lg bg-primary text-on-primary font-semibold text-[12px] hover:opacity-90 cursor-pointer">
+                            Approve
+                        </button>
+                    </form>
+                    {% else %}
+                    <span class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 font-semibold text-[12px]">
+                        <span class="material-symbols-outlined text-[15px]">check_circle</span>
+                        Approved
+                    </span>
+                    {% endif %}
+                    {% if st != 'rejected' %}
+                    <form method="POST" action="{{ url_for('admin_company_verification_decision', recruiter_id=c.recruiter_id) }}" class="flex items-center gap-1.5">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <input type="hidden" name="decision" value="reject">
+                        <input type="text" name="reason" placeholder="{{ 'Revoke reason (optional)' if st == 'verified' else 'Rejection reason (optional)' }}"
+                            class="bg-surface border border-outline-variant rounded-lg px-2.5 py-1.5 text-[12px] text-on-surface w-44">
+                        <button type="submit"
+                            class="px-3 py-2 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-400 font-semibold text-[12px] hover:bg-rose-500/20 cursor-pointer">
+                            {{ 'Revoke' if st == 'verified' else 'Reject' }}
+                        </button>
+                    </form>
+                    {% endif %}
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="rounded-lg border border-dashed border-outline-variant px-4 py-8 text-center text-[13px] text-on-surface-variant">
+            No companies found for this filter.
+        </p>
+        {% endif %}
+    </section>
+</main>
+
+<!-- Safe Flattened Document Preview Modal (Zero Raw PDF Execution) -->
+<div id="safeDocPreviewModal" style="display:none; position:fixed; inset:0; z-index:9999; background:rgba(2,6,23,0.78); backdrop-filter:blur(6px); align-items:center; justify-content:center; padding:16px;">
+    <div style="width:min(860px, 100%); max-height:90vh; display:flex; flex-direction:column; border-radius:16px; overflow:hidden; background:var(--bg-surface-container, #ffffff); border:1px solid var(--border-outline-variant, #e2e8f0); box-shadow:0 24px 60px rgba(0,0,0,0.45);">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 16px; border-bottom:1px solid var(--border-outline-variant, #e2e8f0);">
+            <div style="display:flex; align-items:center; gap:8px;">
+                <span class="material-symbols-outlined" style="font-size:18px; color:#10b981;">verified_user</span>
+                <strong id="safeDocPreviewTitle" style="font-size:14px; color:var(--text-on-surface, #0f172a);">Safe Document Preview</strong>
+                <span id="safeDocPreviewPageMeta" style="font-family:'JetBrains Mono', monospace; font-size:11px; color:var(--text-on-surface-variant, #64748b);"></span>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px;">
+                <button type="button" id="safeDocPrevBtn" onclick="window.stepSafeDocPage(-1)" style="padding:5px 10px; border-radius:8px; border:1px solid var(--border-outline-variant, #cbd5e1); background:var(--bg-surface, #f8fafc); color:var(--text-on-surface, #0f172a); font-size:12px; font-weight:600; cursor:pointer;">Prev</button>
+                <button type="button" id="safeDocNextBtn" onclick="window.stepSafeDocPage(1)" style="padding:5px 10px; border-radius:8px; border:1px solid var(--border-outline-variant, #cbd5e1); background:var(--bg-surface, #f8fafc); color:var(--text-on-surface, #0f172a); font-size:12px; font-weight:600; cursor:pointer;">Next</button>
+                <button type="button" onclick="window.closeSafeDocPreview()" style="padding:5px 10px; border-radius:8px; border:none; background:rgba(225,29,72,0.12); color:#e11d48; font-size:12px; font-weight:700; cursor:pointer;">Close</button>
+            </div>
+        </div>
+        <div style="padding:14px; overflow:auto; flex:1; background:#0f172a; display:flex; align-items:flex-start; justify-content:center;">
+            <img id="safeDocPreviewImg" alt="Flattened safe preview of verification document" style="max-width:100%; height:auto; border-radius:8px; box-shadow:0 8px 24px rgba(0,0,0,0.4);" />
+        </div>
+        <div style="padding:8px 16px; font-size:11.5px; color:var(--text-on-surface-variant, #64748b); border-top:1px solid var(--border-outline-variant, #e2e8f0);">
+            Rendered server-side as a flat PNG image (Content Disarm &amp; Reconstruction). No PDF JavaScript, macros, or links can execute here.
+        </div>
+    </div>
+</div>
+<script>
+    (function () {
+        let _safeDocRecruiterId = null;
+        let _safeDocPage = 0;
+        let _safeDocTotal = 1;
+
+        async function loadSafeDocPage() {
+            if (!_safeDocRecruiterId) return;
+            const img = document.getElementById('safeDocPreviewImg');
+            const meta = document.getElementById('safeDocPreviewPageMeta');
+            if (meta) meta.textContent = 'Loading safe preview...';
+            const url = `/admin/company-verifications/${encodeURIComponent(_safeDocRecruiterId)}/preview?page=${_safeDocPage}&_t=${Date.now()}`;
+            try {
+                const resp = await fetch(url);
+                if (!resp.ok) {
+                    if (meta) meta.textContent = `Preview unavailable (${resp.status})`;
+                    return;
+                }
+                _safeDocTotal = Math.max(1, parseInt(resp.headers.get('X-Doc-Pages') || '1', 10));
+                const blob = await resp.blob();
+                if (img) img.src = URL.createObjectURL(blob);
+                if (meta) meta.textContent = `Page ${_safeDocPage + 1} / ${_safeDocTotal}`;
+                const prevBtn = document.getElementById('safeDocPrevBtn');
+                const nextBtn = document.getElementById('safeDocNextBtn');
+                if (prevBtn) prevBtn.disabled = _safeDocPage <= 0;
+                if (nextBtn) nextBtn.disabled = _safeDocPage >= _safeDocTotal - 1;
+            } catch (_) {
+                if (meta) meta.textContent = 'Could not load preview';
+            }
+        }
+
+        window.openSafeDocPreview = function (recruiterId, companyName) {
+            _safeDocRecruiterId = recruiterId;
+            _safeDocPage = 0;
+            const title = document.getElementById('safeDocPreviewTitle');
+            if (title) title.textContent = `Safe Preview — ${companyName || 'Company Document'}`;
+            const modal = document.getElementById('safeDocPreviewModal');
+            if (modal) modal.style.display = 'flex';
+            loadSafeDocPage();
+        };
+
+        window.stepSafeDocPage = function (delta) {
+            const next = _safeDocPage + delta;
+            if (next < 0 || next >= _safeDocTotal) return;
+            _safeDocPage = next;
+            loadSafeDocPage();
+        };
+
+        window.closeSafeDocPreview = function () {
+            const modal = document.getElementById('safeDocPreviewModal');
+            if (modal) modal.style.display = 'none';
+        };
+    })();
+</script>
+{% endblock %}

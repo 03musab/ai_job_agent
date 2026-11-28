@@ -138,11 +138,11 @@
                     </a>
                     <button type="button" onclick="openApplyModal({{ job.id }}, '{{ job.title|escape }}', '{{ job.company|escape }}', '{{ job.link|escape }}')"
                         id="btn-assisted-apply"
-                        class="px-4 py-2.5 min-h-[44px] border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-300 font-bold text-[13px] rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs flex-1 sm:flex-initial"
-                        title="Assisted Apply (Beta) - Automated application fill. May or may not work depending on external site security.">
-                        <span class="material-symbols-outlined text-[17px] text-amber-600 dark:text-amber-400">smart_toy</span>
+                        class="px-4 py-2.5 min-h-[44px] border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 font-bold text-[13px] rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs flex-1 sm:flex-initial"
+                        title="Assisted Apply Copilot — 1-click autofill bookmarklet, tailored cover letter, and instant field copy">
+                        <span class="material-symbols-outlined text-[17px] text-emerald-600 dark:text-emerald-400">bolt</span>
                         <span>Assisted Apply</span>
-                        <span class="px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 uppercase tracking-wider">Beta</span>
+                        <span class="px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 uppercase tracking-wider">Copilot</span>
                     </button>
                     {% endif %}
 
@@ -577,23 +577,23 @@
 
 </div>
 
-<!-- Modal for Assisted Apply (Beta Feature) -->
-<div id="apply-modal" class="fixed inset-0 hidden z-[9999] flex items-center justify-center p-4" role="dialog" aria-modal="true">
-    <div class="fixed inset-0 bg-black/60 backdrop-blur-sm" onclick="closeApplyModal()"></div>
-    <div class="relative mx-auto p-5 sm:p-6 border border-slate-200 dark:border-slate-700 w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 z-10 shadow-2xl space-y-4 text-left animate-fade-in">
-        
-        <!-- Header with Beta Badge -->
+<!-- Modal: Assisted Apply Copilot -->
+<div id="apply-modal" class="fixed inset-0 hidden z-[9999] flex items-center justify-center p-3 sm:p-4" role="dialog" aria-modal="true">
+    <div class="fixed inset-0 bg-black/65 backdrop-blur-sm" onclick="closeApplyModal()"></div>
+    <div class="relative mx-auto p-5 sm:p-6 border border-slate-200 dark:border-slate-700 w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 z-10 shadow-2xl space-y-4 text-left animate-fade-in">
+
+        <!-- Header -->
         <div class="flex items-start justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-            <div class="flex items-center gap-3">
-                <div class="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 flex items-center justify-center shrink-0">
-                    <span class="material-symbols-outlined text-[20px]">smart_toy</span>
+            <div class="flex items-center gap-3 min-w-0">
+                <div class="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 flex items-center justify-center shrink-0">
+                    <span class="material-symbols-outlined text-[20px]">bolt</span>
                 </div>
-                <div>
+                <div class="min-w-0">
                     <div class="flex items-center gap-2">
-                        <h3 class="text-slate-900 dark:text-slate-100 text-[16px] font-bold">Assisted Apply</h3>
-                        <span class="px-2 py-0.5 rounded text-[9.5px] font-mono font-bold bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 uppercase tracking-wider">Beta Feature</span>
+                        <h3 class="text-slate-900 dark:text-slate-100 text-[16px] font-bold">Assisted Apply Copilot</h3>
+                        <span class="px-2 py-0.5 rounded text-[9.5px] font-mono font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 uppercase tracking-wider">Live Kit</span>
                     </div>
-                    <p id="assisted-modal-subtitle" class="text-[12px] text-slate-500 truncate max-w-xs sm:max-w-md">{{ job.title }} · {{ job.company }}</p>
+                    <p id="assisted-modal-subtitle" class="text-[12px] text-slate-500 truncate">{{ job.title }} · {{ job.company }}</p>
                 </div>
             </div>
             <button type="button" onclick="closeApplyModal()" class="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 rounded-lg transition-colors cursor-pointer">
@@ -601,44 +601,121 @@
             </button>
         </div>
 
-        <!-- Prominent Note: It may or may not work -->
-        <div class="p-3.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300/80 dark:border-amber-800/60 text-amber-900 dark:text-amber-200 space-y-1.5">
-            <div class="flex items-center gap-1.5 font-bold text-[12.5px] text-amber-800 dark:text-amber-300">
-                <span class="material-symbols-outlined text-[17px] text-amber-600 dark:text-amber-400">warning</span>
-                <span>Beta Feature Notice · May or May Not Work</span>
+        <!-- Loading Skeleton -->
+        <div id="assisted-kit-loading" class="py-8 space-y-3">
+            <div class="flex items-center justify-center gap-2 text-emerald-700 dark:text-emerald-400 font-mono text-[11.5px] font-semibold">
+                <span class="material-symbols-outlined text-[18px] animate-spin">progress_activity</span>
+                <span>Preparing your tailored pitch, form autofill script &amp; screening answers...</span>
             </div>
-            <p class="text-[11.5px] leading-relaxed text-slate-700 dark:text-slate-300 font-sans">
-                Assisted Apply is currently an <strong>experimental beta feature</strong>. Please note that <strong>it may or may not work</strong> on every job portal. External job sites (e.g. Workday, Greenhouse, Lever, LinkedIn, Taleo) frequently use bot protection, Cloudflare verifications, dynamic scripts, or custom login challenges that automation cannot bypass.
-            </p>
-            <div class="flex items-center gap-1.5 text-[11px] text-amber-800 dark:text-amber-300 font-medium pt-0.5">
-                <span class="material-symbols-outlined text-[15px]">info</span>
-                <span>If automation encounters any obstacle, use <strong>Apply on Portal Directly</strong> to complete your application safely.</span>
+            <div class="space-y-2 animate-pulse max-w-md mx-auto">
+                <div class="h-3 bg-slate-200 dark:bg-slate-800 rounded w-3/4 mx-auto"></div>
+                <div class="h-3 bg-slate-200 dark:bg-slate-800 rounded w-full"></div>
             </div>
         </div>
 
-        <!-- Dynamic Live Feedback Box -->
+        <!-- Dynamic Error Banner -->
         <div id="assisted-apply-feedback" class="hidden text-[12px] p-3 rounded-xl border leading-relaxed"></div>
 
+        <!-- Loaded Application Copilot Body -->
+        <div id="assisted-kit-body" class="hidden space-y-4">
+
+            <!-- Missing profile fields gentle nudge (only when incomplete) -->
+            <div id="assisted-missing-banner" class="hidden p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300/70 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-amber-900 dark:text-amber-200">
+                <span id="assisted-missing-text">Complete your Profile for faster autofill.</span>
+                <a href="{{ url_for('profile') }}" class="font-mono text-[10.5px] font-bold underline hover:opacity-80">Update Profile &rarr;</a>
+            </div>
+
+            <!-- 1. 1-Click Browser Autofill Bookmarklet -->
+            <div class="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/60 space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                        <span class="material-symbols-outlined text-[17px] text-emerald-600 dark:text-emerald-400">auto_fix_high</span>
+                        <span class="text-[12.5px] font-bold text-slate-900 dark:text-slate-100">1-Click Browser Auto-Fill</span>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <a id="assisted-bookmarklet-link" href="#" onclick="event.preventDefault(); copyAutofillScript();"
+                            draggable="true"
+                            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#19D889] hover:bg-[#10b981] text-[#064e3b] hover:text-white font-bold text-[11.5px] shadow-2xs transition-colors cursor-grab active:cursor-grabbing"
+                            title="Drag this button to your browser Bookmarks Bar once, then click it on any company application page">
+                            <span class="material-symbols-outlined text-[14px]">bolt</span>
+                            <span>JobSnap Autofill</span>
+                        </a>
+                        <button type="button" onclick="copyAutofillScript()" id="copy-autofill-btn"
+                            class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-500 text-[11px] font-semibold transition-colors cursor-pointer">
+                            <span class="material-symbols-outlined text-[13px]">content_copy</span>
+                            <span>Copy Script</span>
+                        </button>
+                    </div>
+                </div>
+                <p class="text-[11px] text-slate-600 dark:text-slate-400 leading-snug">
+                    Drag <strong>JobSnap Autofill</strong> to your Bookmarks Bar once. After opening the company site, click the bookmark to auto-fill Name, Email, Phone, Links &amp; Cover Letter. Or copy individual fields below:
+                </p>
+            </div>
+
+            <!-- 2. 1-Click Copy Fields & Resume -->
+            <div class="space-y-2">
+                <div class="flex items-center justify-between">
+                    <span class="font-mono text-[10px] uppercase tracking-wider font-bold text-slate-500">Quick-Copy Candidate Fields</span>
+                    <div id="assisted-resume-slot"></div>
+                </div>
+                <div id="assisted-fields-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
+            </div>
+
+            <!-- 3. Tailored Cover Letter / Pitch -->
+            <div class="space-y-1.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <label for="assisted-cover-letter" class="font-mono text-[10px] uppercase tracking-wider font-bold text-slate-500">
+                        Tailored Cover Letter / Intro Note
+                    </label>
+                    <div class="flex items-center gap-1.5">
+                        <button type="button" id="assisted-regen-btn" onclick="regenerateAssistedPitch()"
+                            class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-slate-700 dark:text-slate-200 text-[11px] font-semibold transition-colors cursor-pointer">
+                            <span class="material-symbols-outlined text-[13px]">refresh</span>
+                            <span>Regenerate</span>
+                        </button>
+                        <button type="button" onclick="copyAssistedText(document.getElementById('assisted-cover-letter').value, this)"
+                            class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-slate-700 dark:text-slate-200 text-[11px] font-semibold transition-colors cursor-pointer">
+                            <span class="material-symbols-outlined text-[13px]">content_copy</span>
+                            <span>Copy Pitch</span>
+                        </button>
+                    </div>
+                </div>
+                <textarea id="assisted-cover-letter" rows="5"
+                    class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3 text-[12px] text-slate-800 dark:text-slate-200 leading-relaxed focus:outline-none focus:border-emerald-500 font-sans"></textarea>
+            </div>
+
+            <!-- 4. Screening Q&A -->
+            <div class="space-y-1.5">
+                <span class="font-mono text-[10px] uppercase tracking-wider font-bold text-slate-500 block">Common ATS Screening Answers</span>
+                <div id="assisted-qa-list" class="space-y-1.5"></div>
+            </div>
+        </div>
+
         <!-- Actions Footer -->
-        <div class="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <a id="assisted-modal-portal-link" href="{{ job.link }}" target="_blank" rel="noopener noreferrer"
-                data-external-apply-job-id="{{ job.id }}"
-                data-external-apply-title="{{ job.title }}"
-                data-external-apply-company="{{ job.company }}"
-                class="px-3.5 py-2 border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 text-slate-700 dark:text-slate-300 text-[12px] font-semibold rounded-xl transition-colors flex items-center gap-1.5">
-                <span class="material-symbols-outlined text-[15px]">open_in_new</span>
-                <span>Apply on Portal Directly</span>
-            </a>
+        <div class="flex flex-wrap items-center justify-between gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
             <div class="flex items-center gap-2">
                 <button type="button" onclick="closeApplyModal()"
                     class="px-3.5 py-2 text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 text-[12px] font-semibold rounded-xl transition-colors cursor-pointer">
-                    Cancel
+                    Close
                 </button>
-                <button type="button" id="start-apply-btn"
-                    class="px-4 py-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white font-bold text-[12px] rounded-xl shadow-xs transition-all flex items-center gap-1.5 cursor-pointer">
-                    <span class="material-symbols-outlined text-[16px]">play_arrow</span>
-                    <span id="start-apply-btn-label">Attempt Assisted Apply</span>
+                <button type="button" id="assisted-mark-applied-btn" onclick="markAssistedJobApplied()"
+                    class="px-3.5 py-2 border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[12px] font-bold rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer">
+                    <span class="material-symbols-outlined text-[15px]">check_circle</span>
+                    <span>Mark as Applied</span>
                 </button>
+            </div>
+            <div class="flex items-center gap-2">
+                <button type="button" id="start-apply-btn" class="hidden px-3.5 py-2 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[12px] font-semibold rounded-xl hover:border-emerald-500 transition-colors cursor-pointer">
+                    <span id="start-apply-btn-label">Open in Paired Chrome</span>
+                </button>
+                <a id="assisted-modal-portal-link" href="{{ job.link }}" target="_blank" rel="noopener noreferrer"
+                    data-external-apply-job-id="{{ job.id }}"
+                    data-external-apply-title="{{ job.title }}"
+                    data-external-apply-company="{{ job.company }}"
+                    class="px-4 py-2 bg-[#19D889] hover:bg-[#10b981] text-[#064e3b] hover:text-white font-bold text-[12.5px] rounded-xl shadow-xs transition-all flex items-center gap-1.5">
+                    <span>Open Application Portal</span>
+                    <span class="material-symbols-outlined text-[16px]">open_in_new</span>
+                </a>
             </div>
         </div>
     </div>
@@ -877,6 +954,7 @@ html.dark #job-details-page [class*="hover:bg-slate-200"]:hover {
     background-color: var(--bg-surface-container-high, #1e212d) !important;
 }
 html.dark #job-details-page [class*="bg-emerald-50"],
+html.dark #apply-modal [class*="bg-emerald-50"],
 html.dark #direct-apply-modal [class*="bg-emerald-50"] {
     background-color: rgba(16, 185, 129, 0.12) !important;
 }
@@ -908,7 +986,8 @@ html.dark #job-details-page [class*="divide-slate-100"] > :not([hidden]) ~ :not(
     border-color: rgba(30, 41, 59, 0.85) !important;
 }
 html.dark #job-details-page [class*="border-emerald-200"],
-html.dark #job-details-page [class*="border-emerald-300"] {
+html.dark #job-details-page [class*="border-emerald-300"],
+html.dark #apply-modal [class*="border-emerald-200"] {
     border-color: rgba(16, 185, 129, 0.30) !important;
 }
 html.dark #job-details-page [class*="border-amber-200"],
@@ -1276,67 +1355,257 @@ html.dark #job-details-page #btn-applied-state {
         }
     };
 
-    window.openApplyModal = function (jobId, jobTitle, company, portalLink) {
-        const modal = document.getElementById('apply-modal');
-        if (!modal) return;
-        const sub = document.getElementById('assisted-modal-subtitle');
-        const portalA = document.getElementById('assisted-modal-portal-link');
-        const feedback = document.getElementById('assisted-apply-feedback');
-        const btn = document.getElementById('start-apply-btn');
-        const btnLabel = document.getElementById('start-apply-btn-label');
+    let activeAssistedJob = null;
+    let activeAssistedBookmarklet = '';
 
-        if (sub && jobTitle) sub.textContent = `${jobTitle} · ${company || 'External Requisition'}`;
-        if (portalA && portalLink) portalA.href = portalLink;
+    window.copyAssistedText = function (value, btnEl) {
+        const text = String(value || '');
+        if (!text) return;
+        navigator.clipboard.writeText(text).then(() => {
+            if (btnEl) {
+                const orig = btnEl.innerHTML;
+                btnEl.innerHTML = '<span class="material-symbols-outlined text-[13px] text-emerald-600">check</span><span>Copied</span>';
+                setTimeout(() => { btnEl.innerHTML = orig; }, 1400);
+            }
+        }).catch(() => {
+            if (window.snapyToast) window.snapyToast('Could not copy to clipboard.', { mood: 'warning', title: 'Clipboard' });
+        });
+    };
+
+    window.copyAutofillScript = function () {
+        if (!activeAssistedBookmarklet) return;
+        const btn = document.getElementById('copy-autofill-btn');
+        window.copyAssistedText(activeAssistedBookmarklet, btn);
+        if (window.snapyToast) {
+            window.snapyToast('Autofill bookmarklet copied! Or drag the green "JobSnap Autofill" button to your Bookmarks Bar.', { mood: 'happy', title: 'Autofill Ready' });
+        }
+    };
+
+    function renderAssistedKit(data) {
+        const prof = data.profile || {};
+        const fieldsGrid = document.getElementById('assisted-fields-grid');
+        const resumeSlot = document.getElementById('assisted-resume-slot');
+        const coverLetterEl = document.getElementById('assisted-cover-letter');
+        const qaList = document.getElementById('assisted-qa-list');
+        const missingBanner = document.getElementById('assisted-missing-banner');
+        const missingText = document.getElementById('assisted-missing-text');
+        const bmLink = document.getElementById('assisted-bookmarklet-link');
+        const localBtn = document.getElementById('start-apply-btn');
+
+        activeAssistedBookmarklet = (data.bookmarklet_href && String(data.bookmarklet_href).startsWith('javascript:'))
+            ? data.bookmarklet_href
+            : '';
+        if (bmLink && activeAssistedBookmarklet) {
+            bmLink.setAttribute('href', activeAssistedBookmarklet);
+        }
+
+        if (missingBanner && missingText) {
+            const missing = Array.isArray(data.missing_profile_fields) ? data.missing_profile_fields : [];
+            if (missing.length > 0) {
+                missingText.textContent = `Missing in Profile: ${missing.join(', ')}.`;
+                missingBanner.classList.remove('hidden');
+            } else {
+                missingBanner.classList.add('hidden');
+            }
+        }
+
+        if (resumeSlot) {
+            if (prof.resume_url && prof.resume_filename) {
+                resumeSlot.innerHTML = `<a href="${escapeHtml(prof.resume_url)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 font-mono text-[10.5px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline"><span class="material-symbols-outlined text-[14px]">download</span>${escapeHtml(prof.resume_filename)}</a>`;
+            } else {
+                resumeSlot.innerHTML = `<a href="${escapeHtml(data.profile_settings_url || '/profile')}" class="inline-flex items-center gap-1 font-mono text-[10.5px] font-semibold text-amber-700 dark:text-amber-400 hover:underline"><span class="material-symbols-outlined text-[13px]">upload_file</span>Upload Resume</a>`;
+            }
+        }
+
+        if (fieldsGrid) {
+            const fieldDefs = [
+                ['Full Name', prof.full_name],
+                ['Email', prof.email],
+                ['Phone', prof.phone],
+                ['Location', prof.location],
+                ['LinkedIn', prof.linkedin_url],
+                ['GitHub / Portfolio', prof.github_url || prof.portfolio_url],
+            ];
+            fieldsGrid.innerHTML = fieldDefs.map(([label, val]) => {
+                const display = val ? escapeHtml(val) : '<span class="italic text-slate-400">Not set</span>';
+                const copyBtn = val
+                    ? `<button type="button" data-copy-val="${escapeHtml(val)}" class="assisted-copy-chip shrink-0 px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-[10.5px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 cursor-pointer"><span class="material-symbols-outlined text-[12px]">content_copy</span><span>Copy</span></button>`
+                    : '';
+                return `<div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 min-w-0">
+                    <div class="min-w-0">
+                        <div class="font-mono text-[9.5px] uppercase text-slate-400 font-bold">${escapeHtml(label)}</div>
+                        <div class="text-[12px] text-slate-800 dark:text-slate-200 truncate font-medium">${display}</div>
+                    </div>
+                    ${copyBtn}
+                </div>`;
+            }).join('');
+
+            fieldsGrid.querySelectorAll('.assisted-copy-chip').forEach((btn) => {
+                btn.addEventListener('click', () => window.copyAssistedText(btn.getAttribute('data-copy-val') || '', btn));
+            });
+        }
+
+        if (coverLetterEl) {
+            coverLetterEl.value = data.cover_letter || '';
+        }
+
+        if (qaList) {
+            const answers = Array.isArray(data.screening_answers) ? data.screening_answers : [];
+            qaList.innerHTML = answers.map((item) => `
+                <div class="flex items-start justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80">
+                    <div class="min-w-0 flex-1">
+                        <div class="font-mono text-[9.5px] uppercase text-slate-400 font-bold">${escapeHtml(item.label)}</div>
+                        <div class="text-[12px] text-slate-700 dark:text-slate-300 mt-0.5 break-words">${escapeHtml(item.answer)}</div>
+                    </div>
+                    <button type="button" data-copy-val="${escapeHtml(item.answer)}" class="assisted-qa-copy shrink-0 px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-[10.5px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 cursor-pointer">
+                        <span class="material-symbols-outlined text-[12px]">content_copy</span><span>Copy</span>
+                    </button>
+                </div>
+            `).join('');
+
+            qaList.querySelectorAll('.assisted-qa-copy').forEach((btn) => {
+                btn.addEventListener('click', () => window.copyAssistedText(btn.getAttribute('data-copy-val') || '', btn));
+            });
+        }
+
+        if (localBtn) {
+            if (data.local_browser_available) {
+                localBtn.classList.remove('hidden');
+                localBtn.onclick = async () => {
+                    localBtn.disabled = true;
+                    try {
+                        const r = await fetch(`/assisted_apply/${activeAssistedJob.jobId}`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                            body: JSON.stringify({ launch_local_browser: true })
+                        });
+                        const resJson = await r.json();
+                        if (window.snapyToast) {
+                            window.snapyToast(resJson.message || 'Done.', { mood: resJson.status === 'success' ? 'happy' : 'info', title: 'Local Chrome' });
+                        }
+                    } finally {
+                        localBtn.disabled = false;
+                    }
+                };
+            } else {
+                localBtn.classList.add('hidden');
+            }
+        }
+    }
+
+    async function loadAssistedApplyKit(jobId, regenerate = false) {
+        const loading = document.getElementById('assisted-kit-loading');
+        const body = document.getElementById('assisted-kit-body');
+        const feedback = document.getElementById('assisted-apply-feedback');
+
+        if (!regenerate) {
+            if (loading) loading.classList.remove('hidden');
+            if (body) body.classList.add('hidden');
+        }
         if (feedback) {
             feedback.classList.add('hidden');
             feedback.textContent = '';
         }
-        if (btn) btn.disabled = false;
-        if (btnLabel) btnLabel.textContent = 'Attempt Assisted Apply';
 
-        modal.classList.remove('hidden');
+        try {
+            const res = await fetch(`/assisted_apply/${jobId}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                body: JSON.stringify({ regenerate })
+            });
+            const data = await res.json();
+            if (loading) loading.classList.add('hidden');
 
-        btn.onclick = async () => {
-            btn.disabled = true;
-            if (btnLabel) btnLabel.textContent = 'Connecting...';
-            if (feedback) {
-                feedback.className = 'text-[12px] p-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 flex items-center gap-2';
-                feedback.innerHTML = '<span class="material-symbols-outlined text-[16px] animate-spin">progress_activity</span> Attempting automated profile injection (Beta)...';
-                feedback.classList.remove('hidden');
-            }
-
-            try {
-                const res = await fetch(`/assisted_apply/${jobId}`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' }
-                });
-                const data = await res.json();
-                const isSuccess = data.status === 'success';
-                const isNotice = data.status === 'notice' || data.fallback;
-
-                if (feedback) {
-                    if (isSuccess) {
-                        feedback.className = 'text-[12px] p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-800 space-y-1';
-                        feedback.innerHTML = `<div class="font-bold flex items-center gap-1.5"><span class="material-symbols-outlined text-[16px]">check_circle</span> Browser Session Spawned</div><div>${escapeHtml(data.message)}</div>`;
-                    } else if (isNotice) {
-                        feedback.className = 'text-[12px] p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-800 space-y-1';
-                        feedback.innerHTML = `<div class="font-bold flex items-center gap-1.5"><span class="material-symbols-outlined text-[16px]">info</span> Beta Advisory</div><div>${escapeHtml(data.message)}</div>`;
-                    } else {
-                        feedback.className = 'text-[12px] p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 border border-rose-300 dark:border-rose-800 space-y-1';
-                        feedback.innerHTML = `<div class="font-bold flex items-center gap-1.5"><span class="material-symbols-outlined text-[16px]">error</span> Could Not Complete</div><div>${escapeHtml(data.message || 'Automation failed. Please apply directly on portal.')}</div>`;
-                    }
-                }
-            } catch (e) {
+            if (res.ok && data.status === 'ready') {
+                renderAssistedKit(data);
+                if (body) body.classList.remove('hidden');
+            } else {
                 if (feedback) {
                     feedback.className = 'text-[12px] p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 border border-rose-300 dark:border-rose-800 space-y-1';
-                    feedback.innerHTML = '<div class="font-bold flex items-center gap-1.5"><span class="material-symbols-outlined text-[16px]">wifi_off</span> Network Error</div><div>Could not reach automation worker. Please use Apply on Portal Directly.</div>';
+                    feedback.innerHTML = `<div class="font-bold flex items-center gap-1.5"><span class="material-symbols-outlined text-[16px]">error</span> Could Not Load Copilot</div><div>${escapeHtml(data.message || 'Please apply directly using Open Application Portal below.')}</div>`;
                     feedback.classList.remove('hidden');
                 }
-            } finally {
-                btn.disabled = false;
-                if (btnLabel) btnLabel.textContent = 'Retry Automation';
             }
-        };
+        } catch (e) {
+            if (loading) loading.classList.add('hidden');
+            if (feedback) {
+                feedback.className = 'text-[12px] p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 border border-rose-300 dark:border-rose-800 space-y-1';
+                feedback.innerHTML = '<div class="font-bold flex items-center gap-1.5"><span class="material-symbols-outlined text-[16px]">wifi_off</span> Network Error</div><div>Could not load your application kit. You can still use Open Application Portal below.</div>';
+                feedback.classList.remove('hidden');
+            }
+        }
+    }
+
+    window.regenerateAssistedPitch = async function () {
+        if (!activeAssistedJob) return;
+        const btn = document.getElementById('assisted-regen-btn');
+        if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<span class="material-symbols-outlined text-[13px] animate-spin">progress_activity</span><span>Generating...</span>';
+        }
+        try {
+            await loadAssistedApplyKit(activeAssistedJob.jobId, true);
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                btn.innerHTML = '<span class="material-symbols-outlined text-[13px]">refresh</span><span>Regenerate</span>';
+            }
+        }
+    };
+
+    window.markAssistedJobApplied = async function () {
+        if (!activeAssistedJob) return;
+        const btn = document.getElementById('assisted-mark-applied-btn');
+        if (btn) btn.disabled = true;
+        try {
+            const notesEl = document.getElementById('sidebar-notes');
+            const body = new URLSearchParams({
+                job_id: String(activeAssistedJob.jobId),
+                status: 'applied',
+                notes: notesEl ? notesEl.value : ''
+            }).toString();
+            const res = await fetch(`/update_job_status/${activeAssistedJob.jobId}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' },
+                body
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.success) {
+                window.closeApplyModal();
+                const portalBtn = document.getElementById('btn-apply-portal');
+                if (portalBtn) {
+                    portalBtn.outerHTML = '<button type="button" disabled id="btn-applied-state" class="px-5 py-2.5 min-h-[44px] bg-emerald-500/15 border border-emerald-500/30 text-emerald-700 dark:text-[#19D889] font-bold text-[13.5px] rounded-xl flex items-center justify-center gap-2 cursor-default shadow-xs flex-1 sm:flex-initial"><span class="material-symbols-outlined text-[19px]">check_circle</span><span>Applied to Role</span></button>';
+                }
+                const assistedBtn = document.getElementById('btn-assisted-apply');
+                if (assistedBtn) assistedBtn.classList.add('hidden');
+                const bBadge = document.getElementById('breadcrumb-status-badge');
+                if (bBadge) bBadge.textContent = 'Applied';
+                const sBadge = document.getElementById('sidebar-status-badge');
+                if (sBadge) sBadge.textContent = 'Applied';
+                const sSelect = document.getElementById('sidebar-status-select');
+                if (sSelect) sSelect.value = 'applied';
+                if (window.snapyToast) {
+                    window.snapyToast(`Marked "${activeAssistedJob.title}" at ${activeAssistedJob.company} as Applied!`, { mood: 'happy', title: 'Pipeline Updated' });
+                }
+            } else if (window.snapyToast) {
+                window.snapyToast(data.error || 'Failed to update job status.', { mood: 'error', title: 'Update Failed' });
+            }
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    };
+
+    window.openApplyModal = function (jobId, jobTitle, company, portalLink) {
+        const modal = document.getElementById('apply-modal');
+        if (!modal) return;
+        activeAssistedJob = { jobId, title: jobTitle || 'Target Role', company: company || '' };
+        const sub = document.getElementById('assisted-modal-subtitle');
+        const portalA = document.getElementById('assisted-modal-portal-link');
+        if (sub && jobTitle) sub.textContent = `${jobTitle} · ${company || 'External Requisition'}`;
+        if (portalA && portalLink) portalA.href = portalLink;
+
+        modal.classList.remove('hidden');
+        loadAssistedApplyKit(jobId, false);
     };
     window.closeApplyModal = function () {
         document.getElementById('apply-modal').classList.add('hidden');

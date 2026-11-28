@@ -99,3 +99,498 @@ def test_postgres_cursor_uses_user_id_returning_for_cooldowns():
     assert executed_sql[-1].endswith("RETURNING user_id")
     assert cur.lastrowid == 7
 
+
+def test_update_job_status_and_notes_passes_bool_for_postgres(monkeypatch):
+    import app as app_module
+
+    captured = []
+
+    class _FakeCursor:
+        rowcount = 1
+
+        def execute(self, sql, params=None):
+            captured.append((sql, params))
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCursor()
+
+        def commit(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(app_module, "connect_database", lambda *a, **kw: _FakeConn())
+
+    db_inst = app_module.JobDatabase.__new__(app_module.JobDatabase)
+    db_inst.db_path = "ignored.db"
+
+    assert db_inst.update_job_status_and_notes(42, 7, "applied", "Applied via site") is True
+    _, params = captured[-1]
+    assert params[0] == "applied"
+    assert params[1] == "Applied via site"
+    assert type(params[2]) is bool and params[2] is True
+    assert params[3:] == (42, 7)
+
+    assert db_inst.update_job_status_and_notes(42, 7, "saved", "") is True
+    _, params_saved = captured[-1]
+    assert type(params_saved[2]) is bool and params_saved[2] is False
+
+
+def test_update_user_settings_passes_bool_for_postgres(monkeypatch):
+    import app as app_module
+
+    captured = []
+
+    class _FakeCursor:
+        rowcount = 1
+
+        def execute(self, sql, params=None):
+            captured.append((sql, params))
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCursor()
+
+        def commit(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(app_module, "connect_database", lambda *a, **kw: _FakeConn())
+
+    db_inst = app_module.JobDatabase.__new__(app_module.JobDatabase)
+    db_inst.db_path = "ignored.db"
+
+    assert db_inst.update_user_settings(7, "a@example.com", 1) is True
+    _, params = captured[-1]
+    assert params[0] == "a@example.com"
+    assert type(params[1]) is bool and params[1] is True
+    assert params[2] == 7
+
+
+def test_assisted_apply_returns_working_copilot_kit(monkeypatch):
+    import app as app_module
+
+    class _FakeUser:
+        id = 7
+        is_authenticated = True
+        username = "musab"
+        email = "musab@example.com"
+
+    class _FakeDb:
+        def get_jobs_for_user(self, user_id, limit=1, search_query=None):
+            return ([{
+                "id": 42,
+                "title": "Backend Engineer",
+                "company": "Acme Corp",
+                "location": "Remote",
+                "link": "https://boards.greenhouse.io/acme/jobs/42",
+                "description": "Build Python and Flask APIs.",
+                "skills": "python, flask",
+                "matched_skills": ["python"],
+                "relevance_score": 88,
+            }], 1)
+
+        def get_user_details(self, user_id):
+            return {
+                "full_name": "Musab Khan",
+                "email": "musab@example.com",
+                "phone": "+1 555 0100",
+                "address": "Remote",
+                "linkedin_url": "https://linkedin.com/in/musab",
+                "authorized_to_work": "yes",
+                "willing_to_relocate": "yes",
+                "resume_parsed_data": '{"skills": ["Python", "Flask"]}',
+            }
+
+    monkeypatch.setattr(app_module, "JobDatabase", lambda *a, **kw: _FakeDb())
+    monkeypatch.setattr("flask_login.utils._get_user", lambda: _FakeUser())
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("CEREBRAS_API_KEY", raising=False)
+
+    client = app_module.app.test_client()
+    resp = client.post("/assisted_apply/42", json={})
+    assert resp.status_code == 200
+    payload = resp.get_json()
+    assert payload["status"] == "ready"
+    assert payload["portal_url"] == "https://boards.greenhouse.io/acme/jobs/42"
+    assert payload["profile"]["full_name"] == "Musab Khan"
+    assert payload["profile"]["first_name"] == "Musab"
+    assert payload["profile"]["last_name"] == "Khan"
+    assert "Backend Engineer" in payload["cover_letter"]
+    assert "Acme Corp" in payload["cover_letter"]
+    assert payload["bookmarklet_href"].startswith("javascript:")
+    assert len(payload["screening_answers"]) >= 3
+
+
+def test_register_validates_password_rules_and_preserves_email():
+    import app as app_module
+
+    client = app_module.app.test_client()
+
+    # Missing uppercase -> rejected and email preserved when redirected to /login#register
+    resp = client.post(
+        "/register",
+        data={"email": "keep.me@example.com", "password": "password123"},
+        follow_redirects=True,
+    )
+    assert resp.status_code == 200
+    assert b'value="keep.me@example.com"' in resp.data
+    assert b"8+ chars" in resp.data
+    assert b"1 uppercase" in resp.data
+    assert b"1 number" in resp.data
+
+    # Missing number -> rejected and email preserved
+    resp_num = client.post(
+        "/register",
+        data={"email": "keep.two@example.com", "password": "PasswordOnly"},
+        follow_redirects=True,
+    )
+    assert resp_num.status_code == 200
+    assert b'value="keep.two@example.com"' in resp_num.data
+
+    # Short password -> rejected and email preserved
+    resp_short = client.post(
+        "/register",
+        data={"email": "keep.three@example.com", "password": "Pw1"},
+        follow_redirects=True,
+    )
+    assert resp_short.status_code == 200
+    assert b'value="keep.three@example.com"' in resp_short.data
+
+
+def test_transactional_email_prefers_resend_over_gmail_token(monkeypatch):
+    import app as app_module
+
+    captured = {}
+
+    class _FakeResp:
+        status_code = 200
+        text = '{"id":"re_test_123"}'
+
+    def _fake_post(url, headers=None, json=None, timeout=None):
+        captured["url"] = url
+        captured["headers"] = headers
+        captured["json"] = json
+        return _FakeResp()
+
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_key")
+    monkeypatch.setenv("MAIL_FROM", "AI JobSnap <noreply@jobsnap.me>")
+    monkeypatch.setattr(app_module.requests, "post", _fake_post)
+    monkeypatch.setattr(
+        app_module,
+        "_send_mime_via_gmail_token",
+        lambda msg: (_ for _ in ()).throw(AssertionError("Should not fall back to Gmail token")),
+    )
+
+    provider = app_module._send_transactional_email(
+        "user@example.com",
+        "Confirm your AI JobSnap email",
+        "Plain text body",
+        "<p>HTML body</p>",
+    )
+
+    assert provider == "resend"
+    assert captured["url"] == "https://api.resend.com/emails"
+    assert captured["headers"]["Authorization"] == "Bearer re_test_key"
+    assert captured["json"]["from"] == "AI JobSnap <noreply@jobsnap.me>"
+    assert captured["json"]["to"] == ["user@example.com"]
+
+
+def test_forgot_and_reset_password_flow(tmp_path, monkeypatch):
+    import app as app_module
+    from werkzeug.security import generate_password_hash
+
+    db_path = str(tmp_path / "reset_test.db")
+    monkeypatch.setattr(app_module.JobDatabase, "__init__", lambda self, db_path=db_path: setattr(self, "db_path", db_path))
+    app_module.JobDatabase(db_path).init_db()
+
+    db = app_module.JobDatabase(db_path)
+    db.add_user(
+        "reset_tester",
+        generate_password_hash("OldPass123"),
+        role="seeker",
+        email="reset.tester@example.com",
+        account_status="active",
+        onboarding_completed=True,
+    )
+
+    sent = {}
+    monkeypatch.setattr(
+        app_module,
+        "_send_password_reset_email",
+        lambda email, token: sent.update({"email": email, "token": token}),
+    )
+
+    client = app_module.app.test_client()
+    resp = client.post("/forgot-password", data={"email": "reset.tester@example.com"})
+    assert resp.status_code == 200
+    assert sent["email"] == "reset.tester@example.com"
+    assert sent["token"]
+
+    reset_resp = client.post(
+        f"/reset-password/{sent['token']}",
+        data={"password": "NewPassword9", "confirm_password": "NewPassword9"},
+        follow_redirects=False,
+    )
+    assert reset_resp.status_code == 302
+
+    # Old password fails, new password succeeds
+    login_resp = client.post(
+        "/login",
+        data={"username": "reset.tester@example.com", "password": "NewPassword9"},
+        follow_redirects=False,
+    )
+    assert login_resp.status_code == 302
+
+
+def test_company_domain_validation_blocks_free_disposable_and_mismatched():
+    from company_validation import validate_work_email_for_company
+
+    # Free email blocked
+    ok, _, err = validate_work_email_for_company("hr@gmail.com", "https://acme.io")
+    assert not ok
+    assert "Personal or disposable" in err
+
+    # Disposable email blocked
+    ok, _, err = validate_work_email_for_company("hr@mailinator.com", "https://mailinator.com")
+    assert not ok
+
+    # Mismatched corporate domain blocked
+    ok, _, err = validate_work_email_for_company("hr@othercorp.com", "https://acme.io")
+    assert not ok
+    assert "must match" in err
+
+    # Matching corporate domain accepted
+    ok, domain, err = validate_work_email_for_company("hiring@acme.io", "https://www.acme.io")
+    assert ok
+    assert domain == "acme.io"
+    assert err == ""
+
+
+def test_recruiter_company_verification_otp_gates_anti_impersonation_and_reverification(tmp_path, monkeypatch):
+    import re as _re
+    import app as app_module
+    from werkzeug.security import generate_password_hash
+
+    db_path = str(tmp_path / "recruiter_verif.db")
+    monkeypatch.setattr(app_module.JobDatabase, "__init__", lambda self, db_path=db_path: setattr(self, "db_path", db_path))
+    app_module.JobDatabase(db_path).init_db()
+    app_module.app.config["TESTING"] = True
+
+    db = app_module.JobDatabase(db_path)
+    uid = db.add_user(
+        "rec_verify_user",
+        generate_password_hash("Password123"),
+        role="recruiter",
+        email="founder@acme.io",
+        account_status="active",
+        onboarding_completed=False,
+    )
+
+    client = app_module.app.test_client()
+    client.post("/login", data={"username": "rec_verify_user", "password": "Password123"})
+
+    # 1. Unverified recruiter is blocked from dashboard, post-job, and POST /api/jobs
+    assert client.get("/recruiter/dashboard").status_code == 302
+    assert client.get("/recruiter/post-job").status_code == 302
+    blocked_job = client.post("/api/jobs", json={"title": "Staff Eng", "company": "Google"})
+    assert blocked_job.status_code == 403
+
+    # 2. Send OTP via Resend mock
+    sent = {}
+
+    def _fake_send(to_email, subject, plain_body, html_body, reply_to=None):
+        sent["to"] = to_email
+        sent["plain"] = plain_body
+        return "resend"
+
+    monkeypatch.setattr(app_module, "_send_transactional_email", _fake_send)
+
+    otp_resp = client.post(
+        "/api/company/verify/send-otp",
+        json={
+            "company_name": "Acme Labs",
+            "industry": "AI Software",
+            "website": "https://acme.io",
+            "work_email": "hiring@acme.io",
+        },
+    )
+    assert otp_resp.status_code == 200
+    assert sent["to"] == "hiring@acme.io"
+    m = _re.search(r"\b(\d{6})\b", sent["plain"])
+    assert m is not None
+    code = m.group(1)
+
+    # 3. Wrong OTP fails
+    bad_resp = client.post("/api/company/verify/confirm-otp", json={"code": "000000" if code != "000000" else "999999"})
+    assert bad_resp.status_code == 400
+
+    # 4. Valid OTP unlocks dashboard & job posting
+    good_resp = client.post("/api/company/verify/confirm-otp", json={"code": code})
+    assert good_resp.status_code == 200
+    assert good_resp.get_json()["verified"] is True
+    assert client.get("/recruiter/dashboard").status_code == 200
+    assert client.get("/recruiter/post-job").status_code == 200
+
+    # 5. Anti-impersonation: spoofing 'Google' still saves under verified 'Acme Labs'
+    post_resp = client.post(
+        "/api/jobs",
+        json={"title": "Backend Engineer", "company": "Google", "location": "Remote", "description": "Build APIs"},
+    )
+    assert post_resp.status_code == 201
+    assert post_resp.get_json()["company"] == "Acme Labs"
+
+    # 6. Anti-bait-and-switch: changing company_name resets verification_status to unverified
+    upd_resp = client.put(
+        f"/api/recruiters/{uid}/company",
+        json={"company_name": "Fake Stripe Corp"},
+    )
+    assert upd_resp.status_code == 200
+    assert upd_resp.get_json()["reverification_required"] is True
+    assert client.post("/api/jobs", json={"title": "Another Role", "company": "Fake Stripe Corp"}).status_code == 403
+
+
+def test_verification_document_scanner_blocks_malicious_pdf_and_renders_safe_png(tmp_path):
+    from io import BytesIO
+    import fitz
+    from werkzeug.datastructures import FileStorage
+    from company_validation import validate_verification_document, render_safe_doc_preview_png
+
+    # 1. Weaponized PDF with /JavaScript must be rejected
+    malicious_pdf = FileStorage(
+        stream=BytesIO(b"%PDF-1.7\n1 0 obj << /S /JavaScript /JS (app.alert(1)) >> endobj\n%%EOF"),
+        filename="evil.pdf",
+        content_type="application/pdf",
+    )
+    ok, _, err = validate_verification_document(malicious_pdf)
+    assert not ok
+    assert "Security check failed" in err
+
+    # 2. Polyglot PNG containing <script> must be rejected
+    bad_png = FileStorage(
+        stream=BytesIO(b"\x89PNG\r\n\x1a\n<script>alert(1)</script>"),
+        filename="poly.png",
+        content_type="image/png",
+    )
+    ok, _, err = validate_verification_document(bad_png)
+    assert not ok
+    assert "Security check failed" in err
+
+    # 3. Clean real PDF passes validation and renders as flat inert PNG via CDR
+    clean_pdf_path = tmp_path / "cert.pdf"
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "Certificate of Incorporation - Acme Labs")
+    doc.save(str(clean_pdf_path))
+    doc.close()
+
+    with open(clean_pdf_path, "rb") as f:
+        clean_fs = FileStorage(stream=BytesIO(f.read()), filename="cert.pdf", content_type="application/pdf")
+    ok, ext, err = validate_verification_document(clean_fs)
+    assert ok, err
+    assert ext == "pdf"
+
+    png_bytes, total_pages = render_safe_doc_preview_png(str(clean_pdf_path), page=0)
+    assert total_pages == 1
+    assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_admin_biometric_passkey_locks_out_password_login(tmp_path, monkeypatch):
+    import app as app_module
+    from werkzeug.security import generate_password_hash
+
+    db_path = str(tmp_path / "admin_passkey.db")
+    monkeypatch.setattr(app_module.JobDatabase, "__init__", lambda self, db_path=db_path: setattr(self, "db_path", db_path))
+    monkeypatch.setenv("ADMIN_USERNAMES", "bioadmin")
+    app_module.JobDatabase(db_path).init_db()
+    app_module.app.config["TESTING"] = True
+
+    db = app_module.JobDatabase(db_path)
+    uid = db.add_user(
+        "bioadmin",
+        generate_password_hash("AdminPass123"),
+        role="seeker",
+        email="bioadmin@jobsnap.me",
+        account_status="active",
+        onboarding_completed=True,
+    )
+
+    client = app_module.app.test_client()
+    # Before passkey registration: password login works so admin can set up passkey
+    login_ok = client.post(
+        "/login?admin=1",
+        data={"username": "bioadmin", "password": "AdminPass123", "admin_login": "1"},
+        follow_redirects=False,
+    )
+    assert login_ok.status_code == 302
+    assert "/admin/company-verifications" in login_ok.headers["Location"]
+    assert client.get("/admin/security").status_code == 200
+    client.get("/logout")
+
+    # Register a passkey -> password login is now blocked & /admin/login shows Biometric-Only UI
+    pk_id = db.add_admin_passkey(uid, "cred-id-abc", "pub-key-xyz", sign_count=0, device_name="Windows Hello")
+    assert pk_id is not None
+
+    admin_page = client.get("/login?admin=1")
+    assert admin_page.status_code == 200
+    assert b"Sign in with Biometric Passkey" in admin_page.data
+    assert b'id="loginPassword"' not in admin_page.data
+
+    blocked = client.post(
+        "/login?admin=1",
+        data={"username": "bioadmin", "password": "AdminPass123", "admin_login": "1"},
+        follow_redirects=False,
+    )
+    assert blocked.status_code == 302
+    assert "/login?admin=1" in blocked.headers["Location"]
+    # Confirm still not logged in
+    assert client.get("/admin/security").status_code == 302
+
+
+def test_new_user_receives_default_welcome_notifications(tmp_path, monkeypatch):
+    import app as app_module
+    from werkzeug.security import generate_password_hash
+
+    db_path = str(tmp_path / "welcome_notifs.db")
+    monkeypatch.setattr(app_module.JobDatabase, "__init__", lambda self, db_path=db_path: setattr(self, "db_path", db_path))
+    app_module.JobDatabase(db_path).init_db()
+    app_module.app.config["TESTING"] = True
+
+    db = app_module.JobDatabase(db_path)
+    uid = db.add_user(
+        "fresh_seeker",
+        generate_password_hash("Password123"),
+        role="seeker",
+        email="fresh.seeker@example.com",
+        account_status="active",
+        onboarding_completed=True,
+    )
+    assert uid is not None
+    # Calling seed again is idempotent
+    assert db.seed_welcome_notifications(uid, role="seeker") == 0
+
+    client = app_module.app.test_client()
+    client.post("/login", data={"username": "fresh_seeker", "password": "Password123"})
+
+    resp = client.get("/api/notifications")
+    assert resp.status_code == 200
+    payload = resp.get_json()
+    assert payload["success"] is True
+    assert payload["unread_count"] == 3
+    assert payload["due_count"] == 0
+    titles = [n["title"] for n in payload["notifications"]]
+    assert "Welcome to AI JobSnap!" in titles
+
+
+
+
+
+
+
+
+

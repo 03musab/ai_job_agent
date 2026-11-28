@@ -138,7 +138,7 @@
                         
                         <div class="flex items-center gap-2">
                             <form action="{{ url_for('delete_all_jobs') }}" method="POST"
-                                onsubmit="return confirm('Are you sure you want to delete ALL jobs? This cannot be undone.');">
+                                onsubmit="return window.snapyConfirmForm(event, this, 'Delete ALL jobs from your dashboard?', { mood: 'sad', title: 'Snapy · Clear All Jobs', subtext: 'Every saved job listing will be permanently removed.', confirmText: 'Yes, Delete All', cancelText: 'Keep Jobs', destructive: true });">
                                 <button type="submit"
                                     title="Delete all job listings"
                                     class="px-2.5 py-1.5 rounded-xl border border-rose-200/80 dark:border-rose-900/60 bg-rose-50/60 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/50 hover:border-rose-300 dark:hover:border-rose-700 transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs font-medium text-[11px] font-data-mono">

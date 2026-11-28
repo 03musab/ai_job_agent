@@ -1805,11 +1805,46 @@
             </div>
           </div>
 
-          <!-- Recruiter company details -->
-          <div id="step5RecruiterForm" class="ob-card" style="display: none; height: 100%;">
-            <div class="ob-recruiter-fields-grid">
+          <!-- Recruiter company details & mandatory verification -->
+          <div id="step5RecruiterForm" class="ob-card" style="display: none; height: auto;">
+            <style>
+              .ob-verif-banner { border-radius: 10px; padding: 10px 12px; font-size: 12.5px; line-height: 1.45; margin-bottom: 12px; display: flex; align-items: flex-start; gap: 8px; }
+              .ob-verif-banner--pending { background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.4); color: #b45309; }
+              .ob-verif-banner--rejected { background: rgba(225, 29, 72, 0.1); border: 1px solid rgba(225, 29, 72, 0.35); color: #be123c; }
+              .ob-verif-banner--verified { background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.4); color: #047857; }
+              .ob-verif-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 12px 0 10px; }
+              .ob-verif-tab { padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border-outline-variant, #e0d9cc); background: var(--bg-surface, #fcfbf8); color: var(--text-on-surface-variant, #57534e); font-size: 12px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+              .ob-verif-tab.is-active { border-color: #10b981; background: rgba(16, 185, 129, 0.1); color: #059669; }
+              .ob-verif-box { border-radius: 10px; padding: 12px; border: 1px solid var(--border-outline-variant, #e0d9cc); background: var(--bg-surface-container-low, #f4f1ea); }
+              .ob-verif-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+              .ob-verif-btn { padding: 9px 14px; border-radius: 9px; border: none; background: #10b981; color: #ffffff; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+              .ob-verif-btn:hover { background: #059669; }
+              .ob-verif-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+              .ob-verif-msg { font-size: 12px; margin-top: 8px; font-weight: 600; display: none; }
+              .ob-verif-msg.is-ok { display: block; color: #059669; }
+              .ob-verif-msg.is-err { display: block; color: #e11d48; }
+              .ob-panel.is-active { overflow-y: auto; }
+            </style>
+
+            {% set c_status = (company.verification_status if company and company.verification_status else 'unverified') %}
+            <div id="recruiterVerifBanner" class="ob-verif-banner {% if c_status == 'pending_review' %}ob-verif-banner--pending{% elif c_status == 'rejected' %}ob-verif-banner--rejected{% elif c_status == 'verified' %}ob-verif-banner--verified{% endif %}" style="{% if c_status == 'unverified' %}display:none;{% endif %}">
+              <span class="material-symbols-outlined" style="font-size: 17px; flex-shrink: 0;">
+                {% if c_status == 'verified' %}verified{% elif c_status == 'pending_review' %}hourglass_top{% else %}error{% endif %}
+              </span>
+              <div id="recruiterVerifBannerText">
+                {% if c_status == 'verified' %}
+                  <strong>Company verified!</strong> Click <em>Finish Setup</em> below to open your Recruiter Dashboard.
+                {% elif c_status == 'pending_review' %}
+                  <strong>Verification under review.</strong> Our team is reviewing your submitted document. Dashboard access unlocks once approved — or switch to <strong>Instant Work Email OTP</strong> below to verify right now.
+                {% elif c_status == 'rejected' %}
+                  <strong>Verification needs attention:</strong> {{ company.verification_notes or 'Please re-submit a valid business document or verify with a corporate work email.' }}
+                {% endif %}
+              </div>
+            </div>
+
+            <div class="ob-recruiter-fields-grid" style="margin-bottom: 10px;">
               <div>
-                <label for="onboardingCompanyInput" style="display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px;">Company Name</label>
+                <label for="onboardingCompanyInput" style="display: block; font-size: 12px; font-weight: 700; margin-bottom: 4px;">Company Name *</label>
                 <input
                   id="onboardingCompanyInput"
                   type="text"
@@ -1819,7 +1854,7 @@
                 />
               </div>
               <div>
-                <label for="onboardingIndustryInput" style="display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px;">Industry</label>
+                <label for="onboardingIndustryInput" style="display: block; font-size: 12px; font-weight: 700; margin-bottom: 4px;">Industry *</label>
                 <input
                   id="onboardingIndustryInput"
                   type="text"
@@ -1828,6 +1863,74 @@
                   value="{{ company.industry if company and company.industry else '' }}"
                 />
               </div>
+              <div>
+                <label for="onboardingWebsiteInput" style="display: block; font-size: 12px; font-weight: 700; margin-bottom: 4px;">Official Website URL *</label>
+                <input
+                  id="onboardingWebsiteInput"
+                  type="url"
+                  class="ob-input"
+                  placeholder="https://acmelabs.com"
+                  value="{{ company.website if company and company.website else '' }}"
+                />
+              </div>
+              <div>
+                <label for="onboardingLinkedinInput" style="display: block; font-size: 12px; font-weight: 700; margin-bottom: 4px;">Company LinkedIn (optional)</label>
+                <input
+                  id="onboardingLinkedinInput"
+                  type="url"
+                  class="ob-input"
+                  placeholder="https://linkedin.com/company/acmelabs"
+                  value="{{ company.linkedin if company and company.linkedin else '' }}"
+                />
+              </div>
+            </div>
+
+            <div class="ob-verif-tabs" role="tablist">
+              <button type="button" id="verifTabEmail" class="ob-verif-tab is-active" onclick="switchCompanyVerifTab('email')">
+                <span class="material-symbols-outlined" style="font-size: 15px;">bolt</span>
+                <span>Work Email OTP (Instant)</span>
+              </button>
+              <button type="button" id="verifTabDoc" class="ob-verif-tab" onclick="switchCompanyVerifTab('doc')">
+                <span class="material-symbols-outlined" style="font-size: 15px;">upload_file</span>
+                <span>Business Document (Review)</span>
+              </button>
+            </div>
+
+            <!-- Method 1: Instant Work Email OTP -->
+            <div id="verifPanelEmail" class="ob-verif-box">
+              <p style="font-size: 11.5px; color: var(--text-on-surface-variant, #57534e); margin: 0 0 8px;">
+                Enter a corporate email matching your website domain (e.g. <code>hiring@acmelabs.com</code>). Personal emails like Gmail/Yahoo are blocked.
+              </p>
+              <div class="ob-verif-row" style="margin-bottom: 8px;">
+                <input id="onboardingWorkEmailInput" type="email" class="ob-input" style="flex: 1; min-width: 180px;"
+                  placeholder="you@companydomain.com"
+                  value="{{ company.work_email if company and company.work_email else '' }}" />
+                <button type="button" id="sendCompanyOtpBtn" class="ob-verif-btn" onclick="sendCompanyVerificationOtp()">
+                  Send 6-Digit Code
+                </button>
+              </div>
+              <div id="companyOtpEntryRow" class="ob-verif-row" style="display: none; margin-top: 8px;">
+                <input id="onboardingOtpCodeInput" type="text" inputmode="numeric" maxlength="6" class="ob-input" style="flex: 1; min-width: 140px; letter-spacing: 0.25em; font-family: 'JetBrains Mono', monospace; font-weight: 700;"
+                  placeholder="000000" />
+                <button type="button" id="confirmCompanyOtpBtn" class="ob-verif-btn" onclick="confirmCompanyVerificationOtp()">
+                  Verify & Unlock Dashboard
+                </button>
+              </div>
+              <div id="companyOtpMsg" class="ob-verif-msg"></div>
+            </div>
+
+            <!-- Method 2: Manual Business Document Upload -->
+            <div id="verifPanelDoc" class="ob-verif-box" style="display: none;">
+              <p style="font-size: 11.5px; color: var(--text-on-surface-variant, #57534e); margin: 0 0 8px;">
+                No custom domain email yet? Upload a Certificate of Incorporation, GST/EIN, or Company ID (PDF, PNG, or JPG, max 5 MB). Dashboard unlocks after admin approval.
+              </p>
+              <div class="ob-verif-row">
+                <input id="onboardingVerifDocInput" type="file" accept=".pdf,.png,.jpg,.jpeg" style="flex: 1; font-size: 12px;" />
+                <button type="button" id="uploadCompanyDocBtn" class="ob-verif-btn" onclick="uploadCompanyVerificationDoc()">
+                  Submit for Review
+                </button>
+              </div>
+              <div id="companyDocMsg" class="ob-verif-msg"></div>
             </div>
           </div>
         </div>
@@ -2014,8 +2117,14 @@
     lastSpokenHandleState: '',
     hasExistingResume: {{ 'true' if (user_details and user_details.resume_path) else 'false' }},
     selectedResumeFile: null,
+    companyVerificationStatus: {{ (company.verification_status if company and company.verification_status else 'unverified') | tojson }},
     submitting: false,
   };
+
+  if (obState.role === 'recruiter' && obState.username && obState.companyVerificationStatus !== 'unverified') {
+    obState.step = 5;
+    obState.maxUnlockedStep = 5;
+  }
 
   if (obState.role !== 'seeker' && obState.role !== 'recruiter') {
     obState.role = 'seeker';
@@ -2132,9 +2241,9 @@
     const thirdLabel = document.getElementById('summaryThirdLabel');
     if (badge && s5Sub && thirdLabel) {
       if (isRecruiter) {
-        badge.textContent = 'Company Profile';
-        s5Sub.textContent = 'Add your organization details before launching your recruiter dashboard.';
-        thirdLabel.textContent = 'Workspace';
+        badge.textContent = obState.companyVerificationStatus === 'verified' ? 'Company Verified' : 'Verification Required';
+        s5Sub.textContent = 'Add and verify your company via corporate work email (instant) or business document before unlocking the Recruiter Dashboard.';
+        thirdLabel.textContent = 'Company';
       } else {
         badge.textContent = 'Resume Optional';
         s5Sub.textContent = 'Upload your resume to unlock job matching and skill-gap diagnostics, or skip for now and add it later in Profile.';
@@ -2328,8 +2437,9 @@
         nextLabel.textContent = 'Continue';
       } else if (obState.step === TOTAL_STEPS) {
         const needsResume = obState.role === 'seeker' && !hasSeekerResume();
-        nextBtn.disabled = needsResume || !hasValidUsername();
-        nextLabel.textContent = 'Finish Setup';
+        const needsCompanyVerif = obState.role === 'recruiter' && obState.companyVerificationStatus !== 'verified';
+        nextBtn.disabled = needsResume || needsCompanyVerif || !hasValidUsername();
+        nextLabel.textContent = needsCompanyVerif ? 'Verify Company to Continue' : 'Finish Setup';
       } else {
         nextBtn.disabled = false;
         nextLabel.textContent = 'Continue';
@@ -2665,6 +2775,140 @@
     renderRoleSelection();
     updateStepUI('forward');
   });
+
+  function switchCompanyVerifTab(tab) {
+    const emailTab = document.getElementById('verifTabEmail');
+    const docTab = document.getElementById('verifTabDoc');
+    const emailPanel = document.getElementById('verifPanelEmail');
+    const docPanel = document.getElementById('verifPanelDoc');
+    const isEmail = tab === 'email';
+    if (emailTab) emailTab.classList.toggle('is-active', isEmail);
+    if (docTab) docTab.classList.toggle('is-active', !isEmail);
+    if (emailPanel) emailPanel.style.display = isEmail ? 'block' : 'none';
+    if (docPanel) docPanel.style.display = isEmail ? 'none' : 'block';
+  }
+
+  function _setVerifMsg(id, text, ok) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'ob-verif-msg ' + (ok ? 'is-ok' : 'is-err');
+  }
+
+  async function sendCompanyVerificationOtp() {
+    const btn = document.getElementById('sendCompanyOtpBtn');
+    const company_name = (document.getElementById('onboardingCompanyInput')?.value || '').trim();
+    const industry = (document.getElementById('onboardingIndustryInput')?.value || '').trim();
+    const website = (document.getElementById('onboardingWebsiteInput')?.value || '').trim();
+    const linkedin = (document.getElementById('onboardingLinkedinInput')?.value || '').trim();
+    const work_email = (document.getElementById('onboardingWorkEmailInput')?.value || '').trim();
+    if (!company_name || !website || !work_email) {
+      _setVerifMsg('companyOtpMsg', 'Enter Company Name, Official Website URL, and Corporate Work Email first.', false);
+      return;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = 'Sending...'; }
+    try {
+      const resp = await fetch('/api/company/verify/send-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        body: JSON.stringify({ company_name, industry, website, linkedin, work_email }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.success) {
+        _setVerifMsg('companyOtpMsg', data.error || 'Could not send verification code.', false);
+        return;
+      }
+      _setVerifMsg('companyOtpMsg', data.message || '6-digit code sent! Check your work email.', true);
+      const row = document.getElementById('companyOtpEntryRow');
+      if (row) row.style.display = 'flex';
+      document.getElementById('onboardingOtpCodeInput')?.focus();
+    } catch (_) {
+      _setVerifMsg('companyOtpMsg', 'Network error while sending code. Please try again.', false);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Resend Code'; }
+    }
+  }
+
+  async function confirmCompanyVerificationOtp() {
+    const btn = document.getElementById('confirmCompanyOtpBtn');
+    const code = (document.getElementById('onboardingOtpCodeInput')?.value || '').trim();
+    if (!code || code.length < 6) {
+      _setVerifMsg('companyOtpMsg', 'Enter the 6-digit code sent to your work email.', false);
+      return;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = 'Verifying...'; }
+    try {
+      const resp = await fetch('/api/company/verify/confirm-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        body: JSON.stringify({ code }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.success) {
+        _setVerifMsg('companyOtpMsg', data.error || 'Invalid verification code.', false);
+        return;
+      }
+      obState.companyVerificationStatus = 'verified';
+      _setVerifMsg('companyOtpMsg', data.message || 'Company verified!', true);
+      window.obSfx.launch();
+      triggerLaunchConfetti();
+      updateNavButtons();
+      setTimeout(() => {
+        window.location.href = data.redirect_url || '/recruiter/dashboard?tour=1';
+      }, 450);
+    } catch (_) {
+      _setVerifMsg('companyOtpMsg', 'Network error while verifying code.', false);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Verify & Unlock Dashboard'; }
+    }
+  }
+
+  async function uploadCompanyVerificationDoc() {
+    const btn = document.getElementById('uploadCompanyDocBtn');
+    const company_name = (document.getElementById('onboardingCompanyInput')?.value || '').trim();
+    const industry = (document.getElementById('onboardingIndustryInput')?.value || '').trim();
+    const website = (document.getElementById('onboardingWebsiteInput')?.value || '').trim();
+    const linkedin = (document.getElementById('onboardingLinkedinInput')?.value || '').trim();
+    const fileInput = document.getElementById('onboardingVerifDocInput');
+    const file = fileInput?.files?.[0];
+    if (!company_name || !website || !file) {
+      _setVerifMsg('companyDocMsg', 'Enter Company Name, Official Website URL, and choose a PDF/PNG/JPG document.', false);
+      return;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = 'Uploading...'; }
+    try {
+      const fd = new FormData();
+      fd.append('company_name', company_name);
+      fd.append('industry', industry);
+      fd.append('website', website);
+      fd.append('linkedin', linkedin);
+      fd.append('document', file);
+      const resp = await fetch('/api/company/verify/upload-doc', {
+        method: 'POST',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        body: fd,
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.success) {
+        _setVerifMsg('companyDocMsg', data.error || 'Could not upload verification document.', false);
+        return;
+      }
+      obState.companyVerificationStatus = 'pending_review';
+      _setVerifMsg('companyDocMsg', data.message || 'Submitted for admin review!', true);
+      const banner = document.getElementById('recruiterVerifBanner');
+      const bannerText = document.getElementById('recruiterVerifBannerText');
+      if (banner && bannerText) {
+        banner.style.display = 'flex';
+        banner.className = 'ob-verif-banner ob-verif-banner--pending';
+        bannerText.innerHTML = '<strong>Verification under review.</strong> Our team is reviewing your document. Dashboard access unlocks once approved — or verify instantly with a work email above.';
+      }
+      updateNavButtons();
+    } catch (_) {
+      _setVerifMsg('companyDocMsg', 'Network error while uploading document.', false);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Submit for Review'; }
+    }
+  }
 
   function toggleObAccountMenu() {
     const menu = document.getElementById('obAccountMenu');

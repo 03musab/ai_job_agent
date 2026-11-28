@@ -1472,14 +1472,23 @@
 
     <!-- Saved Roadmaps Mode -->
     <div x-show="viewMode === 'list'" x-transition class="space-y-4" style="display: none;">
-        <div class="flex justify-between items-center mb-2">
+        <div class="flex flex-wrap justify-between items-center gap-3 mb-2">
             <div>
                 <h2 class="font-headline-md text-on-surface text-[16px] font-bold">Your Saved Learning Roadmaps</h2>
                 <p class="font-body-sm text-[12.5px] text-on-surface-variant">Resume active roadmaps and monitor weekly milestone completion.</p>
             </div>
-            <button type="button" @click="startNewPath" class="px-4 py-2 bg-primary text-on-primary font-semibold rounded-xl hover:bg-emerald-600 transition-all text-[12px] shadow-xs cursor-pointer">
-                + New Analysis
-            </button>
+            <div class="flex items-center gap-2 shrink-0">
+                <button type="button" @click="loadMyPaths(true)" :disabled="loadingPaths"
+                    id="reload-saved-roadmaps-btn"
+                    title="Reload saved roadmaps"
+                    class="px-3.5 py-2 border border-outline-variant bg-surface text-on-surface-variant hover:text-primary hover:border-primary disabled:opacity-50 font-semibold rounded-xl transition-all text-[12px] shadow-2xs flex items-center gap-1.5 cursor-pointer">
+                    <span class="material-symbols-outlined text-[16px]" :class="loadingPaths ? 'animate-spin text-primary' : ''">refresh</span>
+                    <span x-text="loadingPaths ? 'Reloading...' : 'Reload'"></span>
+                </button>
+                <button type="button" @click="startNewPath" class="px-4 py-2 bg-primary text-on-primary font-semibold rounded-xl hover:bg-emerald-600 transition-all text-[12px] shadow-xs cursor-pointer">
+                    + New Analysis
+                </button>
+            </div>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -1927,7 +1936,10 @@ window.learningPath = function() {
 
         init() {
             this.restoreSessionState();
-            this.applyUrlParams(window.location.search);
+            const openedFromUrl = this.applyUrlParams(window.location.search);
+            if (!openedFromUrl && this.viewMode === 'list') {
+                this.loadMyPaths();
+            }
 
             // Watch reactive state to persist across navigation and reloads
             if (this.$watch) {
@@ -2440,13 +2452,16 @@ window.learningPath = function() {
             return await this._inFlightSave;
         },
 
-        async loadMyPaths() {
+        async loadMyPaths(notify = false) {
             this.viewMode = 'list';
             this.loadingPaths = true;
             try {
-                const response = await fetch('/learning-paths');
+                const response = await fetch('/learning-paths', { cache: 'no-store' });
                 if (response.ok) {
                     this.savedPaths = await response.json();
+                    if (notify === true) {
+                        this.showToast('Saved roadmaps refreshed.', 'success', 'Reloaded');
+                    }
                 } else {
                     this.showToast('Failed to load saved roadmaps', 'error');
                 }

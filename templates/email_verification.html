@@ -25,9 +25,25 @@
         <p class="font-data-mono text-[10px] text-error uppercase tracking-widest mb-1">Link unavailable</p>
         <h1 class="font-headline-lg text-on-surface text-[22px] font-bold">This link has expired or was already used</h1>
         <p class="font-body-sm text-[13px] text-on-surface-variant mt-2 mb-5">
-            Sign in with your username and password to get a new confirmation link. You do not need to reset your password.
+            Sign in with your username and password or resend a fresh confirmation link below.
         </p>
         {% endif %}
+
+        {% if state in ('sent', 'delivery_failed', 'invalid') %}
+        <form method="POST" action="{{ url_for('resend_verification') }}" style="margin-bottom: 14px;">
+            {% if email %}
+            <input type="hidden" name="email" value="{{ email }}">
+            {% else %}
+            <input type="email" name="email" required placeholder="Enter your email address"
+                style="width: 100%; box-sizing: border-box; padding: 10px 12px; margin-bottom: 10px; border-radius: 8px; border: 1px solid #cbd5e1; background: #ffffff; color: #0f172a; font-size: 13px;">
+            {% endif %}
+            <button type="submit"
+                style="width: 100%; padding: 10px 14px; border-radius: 8px; border: 1px solid rgba(16, 185, 129, 0.45); background: rgba(16, 185, 129, 0.12); color: #059669; font-weight: 600; font-size: 13px; cursor: pointer;">
+                Resend confirmation email
+            </button>
+        </form>
+        {% endif %}
+
         <a href="{{ url_for('login') }}"
             class="inline-flex w-full justify-center bg-primary text-on-primary font-semibold rounded-lg px-4 py-3 hover:opacity-90">
             {% if state == 'verified' or state == 'invalid' %}Go to sign in{% elif state == 'sent' %}Return to sign in{% else %}Try again{% endif %}

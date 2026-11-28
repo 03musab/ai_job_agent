@@ -18,7 +18,7 @@
 
         <div class="flex items-center gap-3">
             <form action="{{ url_for('delete_all_personal_contacts') }}" method="POST"
-                onsubmit="return confirm('Are you sure you want to delete ALL contacts?');">
+                onsubmit="return window.snapyConfirmForm(event, this, 'Delete ALL contacts from People Radar?', { mood: 'sad', title: 'Snapy · Clear Contacts', subtext: 'All personal saved contacts will be permanently removed.', confirmText: 'Yes, Delete All', cancelText: 'Keep Contacts', destructive: true });">
                 <button type="submit"
                     class="font-mono text-[10px] text-rose-600 dark:text-rose-400 bg-rose-50/80 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 hover:bg-rose-100 dark:hover:bg-rose-900/50 hover:border-rose-300 dark:hover:border-rose-700 px-3 py-1.5 rounded-lg uppercase tracking-wider transition-colors cursor-pointer">
                     Delete All
@@ -101,7 +101,7 @@
                             class="p-1 text-on-surface-variant hover:text-primary rounded transition-colors" title="Note">
                             <span class="material-symbols-outlined text-[15px]">edit_note</span>
                         </button>
-                        <form action="{{ url_for('delete_contact', contact_id=contact.id) }}" method="POST" onsubmit="return confirm('Delete contact?');" class="inline">
+                        <form action="{{ url_for('delete_contact', contact_id=contact.id) }}" method="POST" onsubmit="return window.snapyConfirmForm(event, this, 'Delete this contact?', { mood: 'sad', title: 'Snapy · Delete Contact', confirmText: 'Delete', cancelText: 'Keep', destructive: true });" class="inline">
                             <button type="submit" class="p-1 text-error/70 hover:text-error rounded transition-colors" title="Delete">
                                 <span class="material-symbols-outlined text-[15px]">delete</span>
                             </button>

@@ -124,10 +124,12 @@ document.addEventListener('DOMContentLoaded', function() {
                     step1.classList.add('hidden');
                     step2.classList.remove('hidden');
                 } else {
-                    alert('Launch failed: ' + data.message);
+                    if (window.snapyToast) window.snapyToast('Launch failed: ' + (data.message || 'Unknown error'), { mood: 'error', title: 'Launch Failed' });
                 }
             })
-            .catch(err => alert('Error: ' + err));
+            .catch(err => {
+                if (window.snapyToast) window.snapyToast('Error launching browser: ' + err, { mood: 'error', title: 'Launch Failed' });
+            });
         });
     }
 

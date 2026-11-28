@@ -233,12 +233,12 @@ function companySettings() {
                 if (data.success) {
                     this.company = data.data;
                     this.isEditing = true;
-                    alert(data.message || 'Company profile updated successfully.');
+                    if (window.snapyToast) window.snapyToast(data.message || 'Company profile updated successfully.', { mood: 'happy', title: 'Profile Saved' });
                 } else {
-                    alert(data.message || 'Failed to save.');
+                    if (window.snapyToast) window.snapyToast(data.message || 'Failed to save company profile.', { mood: 'error', title: 'Save Failed' });
                 }
             } catch (e) {
-                alert('Network error while saving.');
+                if (window.snapyToast) window.snapyToast('Network error while saving.', { mood: 'error', title: 'Save Failed' });
             } finally {
                 this.submitting = false;
             }
@@ -264,7 +264,7 @@ function companySettings() {
                     this.company = data.data;
                     this.logoPreview = data.data.logo ? this.logoUrl(data.data.logo) : null;
                     this.logoFile = null;
-                    alert('Logo updated.');
+                    if (window.snapyToast) window.snapyToast('Company logo updated.', { mood: 'happy', title: 'Logo Updated' });
                 } else {
                     this.logoError = data.message;
                 }
@@ -285,10 +285,10 @@ function companySettings() {
                     this.company = data.data;
                     this.logoPreview = null;
                     this.logoFile = null;
-                    alert('Logo removed.');
+                    if (window.snapyToast) window.snapyToast('Company logo removed.', { mood: 'info', title: 'Logo Removed' });
                 }
             } catch (e) {
-                alert('Could not delete logo.');
+                if (window.snapyToast) window.snapyToast('Could not delete logo. Please try again.', { mood: 'error', title: 'Action Failed' });
             } finally {
                 this.logoDeleting = false;
             }

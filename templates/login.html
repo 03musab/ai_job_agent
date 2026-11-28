@@ -51,7 +51,7 @@
             </div>
 
             <!-- Animated Form Container -->
-            <div class="relative w-full max-w-sm sm:max-w-xs mx-auto min-h-[330px]">
+            <div class="auth-form-shell relative w-full mx-auto min-h-[330px]">
 
                 <!-- ==================== SIGN IN FORM ==================== -->
                 <div id="signInSection" class="auth-panel auth-panel-active">
@@ -63,6 +63,7 @@
                     {% endif %}
                     <form action="{{ url_for('login', admin='1') if admin_login else url_for('login') }}" method="POST" class="space-y-3.5">
                         {% if admin_login %}<input type="hidden" name="admin_login" value="1">{% endif %}
+                        {% if not (admin_login and admin_has_passkeys) %}
                         <!-- Pill Input: Username (Borderless) -->
                         <div class="relative">
                             <div class="flex items-center rounded-full px-4 py-3 sm:py-2.5 bg-slate-100 focus-within:bg-slate-50 focus-within:ring-2 focus-within:ring-slate-900/15 transition-all">
@@ -76,8 +77,12 @@
                         <div class="relative">
                             <div class="flex items-center rounded-full px-4 py-3 sm:py-2.5 bg-slate-100 focus-within:bg-slate-50 focus-within:ring-2 focus-within:ring-slate-900/15 transition-all">
                                 <span class="material-symbols-outlined text-slate-500 text-[20px] mr-2.5 select-none shrink-0">lock_outline</span>
-                                <input name="password" type="password" required autocomplete="current-password" placeholder="PASSWORD"
+                                <input id="loginPassword" name="password" type="password" required autocomplete="current-password" placeholder="PASSWORD"
                                     class="w-full bg-transparent border-none p-0 text-[16px] sm:text-[12px] font-semibold text-slate-900 placeholder:text-slate-400 placeholder:tracking-wider focus:outline-none">
+                                <button type="button" onclick="togglePasswordVisibility('loginPassword', this)" aria-label="Show password"
+                                    class="pw-eye-btn">
+                                    <span class="material-symbols-outlined text-[18px]">visibility</span>
+                                </button>
                             </div>
                         </div>
 
@@ -87,7 +92,7 @@
                                 <input type="checkbox" name="remember" class="w-3.5 h-3.5 rounded border-slate-300 text-slate-900 focus:ring-0 cursor-pointer">
                                 <span>Remember me</span>
                             </label>
-                            <a href="#" onclick="showAuthToast('Use Continue with Google to sign in, or contact support to reset a password account.'); return false;" class="hover:text-slate-900 transition-colors">
+                            <a href="{{ url_for('forgot_password') }}" class="hover:text-slate-900 transition-colors">
                                 Forgot password?
                             </a>
                         </div>
@@ -97,6 +102,7 @@
                             class="w-full min-h-[44px] bg-[#1c2238] hover:bg-slate-900 text-white font-bold text-[13px] tracking-widest uppercase py-3.5 rounded-full transition-all duration-200 shadow-md hover:shadow-lg active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2">
                             <span>LOGIN</span>
                         </button>
+                        {% endif %}
 
                         {% if not admin_login %}
                         <div class="flex items-center gap-3 text-[10px] font-semibold text-slate-400 uppercase tracking-wider pt-0.5">
@@ -111,6 +117,28 @@
                         {% endif %}
 
                         {% if admin_login %}
+                        {% if admin_has_passkeys %}
+                        <div class="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 p-4 text-center space-y-3">
+                            <div class="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                                <span class="material-symbols-outlined text-[16px]">fingerprint</span>
+                                Biometric-Only Admin Access
+                            </div>
+                            <p class="text-[12px] text-slate-600 leading-relaxed">
+                                Password login is disabled for administrators. Verify with Windows Hello, Touch ID, or Face ID.
+                            </p>
+                            <button type="button" id="adminPasskeySignInBtn" onclick="window.signInWithAdminPasskey()"
+                                class="w-full min-h-[44px] bg-[#10b981] hover:bg-emerald-600 text-white font-bold text-[13px] tracking-wider uppercase py-3 rounded-full transition-all shadow-md cursor-pointer flex items-center justify-center gap-2">
+                                <span class="material-symbols-outlined text-[19px]">fingerprint</span>
+                                <span>Sign in with Biometric Passkey</span>
+                            </button>
+                            <p id="adminPasskeyError" class="text-[11.5px] font-semibold text-rose-600 hidden"></p>
+                        </div>
+                        <style>#loginForm .admin-pw-only { display: none !important; }</style>
+                        {% else %}
+                        <div class="text-center text-[11px] text-slate-500 bg-slate-100 rounded-xl px-3 py-2">
+                            Sign in once with your admin password, then open <strong>Biometric Security</strong> to enable Biometric-Only login.
+                        </div>
+                        {% endif %}
                         <div class="text-center pt-1">
                             <a href="{{ url_for('login') }}" class="text-[11px] text-slate-600 hover:text-slate-900 underline font-medium">Return to regular sign in</a>
                         </div>
@@ -128,23 +156,72 @@
                 <!-- ==================== SIGN UP FORM ==================== -->
                 {% if not admin_login %}
                 <div id="signUpSection" class="auth-panel auth-panel-hidden">
-                    <form action="{{ url_for('register') }}" method="POST" class="space-y-3.5">
+                    <form id="signUpForm" action="{{ url_for('register') }}" method="POST" class="space-y-3" novalidate>
                         <!-- Pill Input: Email -->
                         <div class="relative">
-                            <div class="flex items-center rounded-full px-4 py-3 sm:py-2.5 bg-slate-100 focus-within:bg-slate-50 focus-within:ring-2 focus-within:ring-slate-900/15 transition-all">
+                            <div id="registerEmailBox" class="flex items-center rounded-full px-4 py-3 sm:py-2.5 bg-slate-100 focus-within:bg-slate-50 focus-within:ring-2 focus-within:ring-slate-900/15 transition-all">
                                 <span class="material-symbols-outlined text-slate-500 text-[19px] mr-2.5 select-none shrink-0">mail</span>
-                                <input name="email" type="email" required autocomplete="email" placeholder="EMAIL ADDRESS"
+                                <input id="registerEmail" name="email" type="email" required autocomplete="email" placeholder="EMAIL ADDRESS"
+                                    value="{{ register_email or '' }}"
                                     class="w-full bg-transparent border-none p-0 text-[16px] sm:text-[12px] font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none tracking-wider">
                             </div>
                         </div>
 
                         <!-- Pill Input: Password -->
-                        <div class="relative">
-                            <div class="flex items-center rounded-full px-4 py-3 sm:py-2.5 bg-slate-100 focus-within:bg-slate-50 focus-within:ring-2 focus-within:ring-slate-900/15 transition-all">
+                        <div class="relative" style="display: flex; flex-direction: column; gap: 10px;">
+                            <div id="registerPasswordBox" class="flex items-center rounded-full px-4 py-3 sm:py-2.5 bg-slate-100 focus-within:bg-slate-50 focus-within:ring-2 focus-within:ring-slate-900/15 transition-all">
                                 <span class="material-symbols-outlined text-slate-500 text-[19px] mr-2.5 select-none shrink-0">lock_outline</span>
-                                <input name="password" type="password" required autocomplete="new-password" placeholder="PASSWORD"
+                                <input id="registerPassword" name="password" type="password" required autocomplete="new-password" placeholder="PASSWORD"
                                     class="w-full bg-transparent border-none p-0 text-[16px] sm:text-[12px] font-semibold text-slate-900 placeholder:text-slate-400 placeholder:tracking-wider focus:outline-none">
+                                <button type="button" onclick="togglePasswordVisibility('registerPassword', this)" aria-label="Show password"
+                                    class="pw-eye-btn">
+                                    <span class="material-symbols-outlined text-[18px]">visibility</span>
+                                </button>
                             </div>
+
+                            <!-- Live Password Strength & Rules Guide -->
+                            <div class="pw-guide-card">
+                                <div class="pw-guide-header">
+                                    <span id="pwStrengthLabel" class="pw-guide-title">Password strength</span>
+                                    <div class="pw-guide-actions">
+                                        <span id="pwStrengthBadge" class="pw-badge pw-badge-empty">Required</span>
+                                        <button type="button" onclick="suggestStrongPassword()" class="pw-suggest-btn">
+                                            Suggest strong
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <!-- 4-Step Horizontal Strength Meter Bar -->
+                                <div class="pw-meter-grid" aria-hidden="true">
+                                    <span id="pwBar1" class="pw-bar"></span>
+                                    <span id="pwBar2" class="pw-bar"></span>
+                                    <span id="pwBar3" class="pw-bar"></span>
+                                    <span id="pwBar4" class="pw-bar"></span>
+                                </div>
+
+                                <!-- Live Rule Pills (Always Visible Before Typing) -->
+                                <div class="pw-rules-row">
+                                    <span id="ruleLen" class="pw-rule-pill">
+                                        <span class="material-symbols-outlined pw-rule-icon">radio_button_unchecked</span>
+                                        <span>8+ chars</span>
+                                    </span>
+                                    <span id="ruleUpper" class="pw-rule-pill">
+                                        <span class="material-symbols-outlined pw-rule-icon">radio_button_unchecked</span>
+                                        <span>1 uppercase</span>
+                                    </span>
+                                    <span id="ruleNum" class="pw-rule-pill">
+                                        <span class="material-symbols-outlined pw-rule-icon">radio_button_unchecked</span>
+                                        <span>1 number</span>
+                                    </span>
+                                </div>
+
+                                <p id="pwStrengthHint" class="pw-hint">
+                                    Include 8+ chars, 1 capital letter (A-Z), and 1 number. Add a symbol (!@#) for Strong.
+                                </p>
+                            </div>
+
+                            <!-- Inline Validation Message (Never clears email) -->
+                            <p id="registerInlineError" class="pw-inline-error hidden"></p>
                         </div>
 
                         <!-- Pill Action Button: REGISTER -->
@@ -425,6 +502,168 @@
         max-width: 430px;
     }
 }
+
+.auth-form-shell {
+    max-width: 344px;
+}
+
+.pw-eye-btn {
+    margin-left: 8px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: #94a3b8;
+    cursor: pointer;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: color 150ms ease;
+}
+.pw-eye-btn:hover {
+    color: #334155;
+}
+
+.pw-guide-card {
+    border-radius: 16px;
+    background-color: #f8fafc;
+    border: 1px solid #e2e8f0;
+    padding: 10px 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.pw-guide-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.pw-guide-title {
+    font-size: 11px;
+    font-weight: 600;
+    color: #475569;
+}
+
+.pw-guide-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.pw-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 9999px;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    transition: background-color 180ms ease, color 180ms ease;
+}
+.pw-badge-empty { background-color: #e2e8f0; color: #475569; }
+.pw-badge-weak { background-color: #ffe4e6; color: #be123c; }
+.pw-badge-fair { background-color: #fef3c7; color: #b45309; }
+.pw-badge-good { background-color: #e0f2fe; color: #0369a1; }
+.pw-badge-strong { background-color: #d1fae5; color: #047857; }
+
+.pw-suggest-btn {
+    padding: 0;
+    border: none;
+    background: transparent;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #1c2238;
+    text-decoration: underline;
+    cursor: pointer;
+    transition: color 150ms ease;
+}
+.pw-suggest-btn:hover {
+    color: #047857;
+}
+
+.pw-meter-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    width: 100%;
+}
+
+.pw-bar {
+    display: block;
+    width: 100%;
+    height: 6px;
+    border-radius: 9999px;
+    background-color: #e2e8f0;
+    transition: background-color 200ms ease;
+}
+.pw-bar.is-weak { background-color: #f43f5e; }
+.pw-bar.is-fair { background-color: #f59e0b; }
+.pw-bar.is-good { background-color: #0ea5e9; }
+.pw-bar.is-strong { background-color: #10b981; }
+
+.pw-rules-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.pw-rule-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border-radius: 9999px;
+    border: 1px solid #e2e8f0;
+    background-color: #ffffff;
+    color: #64748b;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1.2;
+    transition: all 150ms ease;
+}
+.pw-rule-pill.is-pass {
+    border-color: #a7f3d0;
+    background-color: #ecfdf5;
+    color: #047857;
+}
+.pw-rule-pill.is-fail {
+    border-color: #fecdd3;
+    background-color: #fff1f2;
+    color: #be123c;
+}
+
+.pw-rule-icon {
+    font-size: 13px !important;
+    line-height: 1;
+}
+
+.pw-hint {
+    margin: 0;
+    font-size: 10.5px;
+    line-height: 1.4;
+    color: #64748b;
+}
+.pw-hint.is-strong {
+    color: #047857;
+    font-weight: 500;
+}
+.pw-hint.is-error {
+    color: #be123c;
+    font-weight: 500;
+}
+
+.pw-inline-error {
+    margin: 0;
+    padding: 0 8px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #e11d48;
+}
 </style>
 {% endblock %}
 
@@ -516,8 +755,157 @@ function toggleAuthMode() {
 }
 window.toggleAuthMode = toggleAuthMode;
 
+function togglePasswordVisibility(inputId, btn) {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+    const isHidden = input.type === 'password';
+    input.type = isHidden ? 'text' : 'password';
+    const icon = btn ? btn.querySelector('.material-symbols-outlined') : null;
+    if (icon) icon.textContent = isHidden ? 'visibility_off' : 'visibility';
+    if (btn) btn.setAttribute('aria-label', isHidden ? 'Hide password' : 'Show password');
+}
+window.togglePasswordVisibility = togglePasswordVisibility;
+
+function evaluateSignupPassword(pw) {
+    const val = String(pw || '');
+    const hasLen = val.length >= 8;
+    const hasUpper = /[A-Z]/.test(val);
+    const hasLower = /[a-z]/.test(val);
+    const hasNum = /[0-9]/.test(val);
+    const hasSymbol = /[^A-Za-z0-9]/.test(val);
+    const rulesMet = hasLen && hasUpper && hasNum;
+
+    let level = 'empty';
+    let bars = 0;
+    let label = 'Required';
+    let hint = 'Include 8+ chars, 1 capital letter (A-Z), and 1 number. Add a symbol (!@#) for Strong.';
+
+    if (val.length > 0) {
+        if (!rulesMet) {
+            level = 'weak';
+            bars = 1;
+            label = 'Weak';
+            const missing = [];
+            if (!hasLen) missing.push('8+ chars');
+            if (!hasUpper) missing.push('1 uppercase');
+            if (!hasNum) missing.push('1 number');
+            hint = 'Missing ' + missing.join(', ') + ' to create account.';
+        } else if (val.length >= 12 && hasLower && hasSymbol) {
+            level = 'strong';
+            bars = 4;
+            label = 'Strong';
+            hint = 'Strong password — great protection for your account.';
+        } else if (val.length >= 10 && hasLower && hasSymbol) {
+            level = 'good';
+            bars = 3;
+            label = 'Good';
+            hint = 'Good — use 12+ characters to make it Strong.';
+        } else if (hasSymbol || val.length >= 10) {
+            level = 'good';
+            bars = 3;
+            label = 'Good';
+            hint = hasSymbol ? 'Good — use 12+ characters to reach Strong.' : 'Good — add a symbol (!@#) for Strong.';
+        } else {
+            level = 'fair';
+            bars = 2;
+            label = 'Fair';
+            hint = 'Fair — meets requirements. Add a symbol (!@#) or 10+ chars for Strong.';
+        }
+    }
+
+    return { val, hasLen, hasUpper, hasNum, rulesMet, level, bars, label, hint };
+}
+
+function updateRulePill(pillId, passed, highlightError) {
+    const pill = document.getElementById(pillId);
+    if (!pill) return;
+    const icon = pill.querySelector('.material-symbols-outlined');
+    if (passed) {
+        pill.className = 'pw-rule-pill is-pass';
+        if (icon) icon.textContent = 'check_circle';
+    } else if (highlightError) {
+        pill.className = 'pw-rule-pill is-fail';
+        if (icon) icon.textContent = 'cancel';
+    } else {
+        pill.className = 'pw-rule-pill';
+        if (icon) icon.textContent = 'radio_button_unchecked';
+    }
+}
+
+function updateSignupPasswordUI(highlightError = false) {
+    const pwInput = document.getElementById('registerPassword');
+    if (!pwInput) return null;
+    const state = evaluateSignupPassword(pwInput.value);
+
+    updateRulePill('ruleLen', state.hasLen, highlightError && !state.hasLen);
+    updateRulePill('ruleUpper', state.hasUpper, highlightError && !state.hasUpper);
+    updateRulePill('ruleNum', state.hasNum, highlightError && !state.hasNum);
+
+    const badge = document.getElementById('pwStrengthBadge');
+    const hintEl = document.getElementById('pwStrengthHint');
+    const levelClass = state.level === 'empty' ? '' : ('is-' + state.level);
+
+    for (let i = 1; i <= 4; i++) {
+        const bar = document.getElementById('pwBar' + i);
+        if (!bar) continue;
+        bar.className = 'pw-bar' + (i <= state.bars && levelClass ? ' ' + levelClass : '');
+    }
+
+    if (badge) {
+        badge.className = 'pw-badge pw-badge-' + state.level;
+        badge.textContent = state.label;
+    }
+    if (hintEl) {
+        hintEl.textContent = state.hint;
+        hintEl.className = 'pw-hint' + (state.level === 'strong' ? ' is-strong' : (highlightError && !state.rulesMet ? ' is-error' : ''));
+    }
+
+    const inlineErr = document.getElementById('registerInlineError');
+    if (inlineErr && state.rulesMet) {
+        inlineErr.classList.add('hidden');
+        inlineErr.textContent = '';
+    }
+    return state;
+}
+
+function suggestStrongPassword() {
+    const pwInput = document.getElementById('registerPassword');
+    if (!pwInput) return;
+    const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+    const lower = 'abcdefghijkmnopqrstuvwxyz';
+    const nums = '23456789';
+    const syms = '!@#$%&*';
+    const all = upper + lower + nums + syms;
+    const pick = (pool) => {
+        if (window.crypto && window.crypto.getRandomValues) {
+            const arr = new Uint32Array(1);
+            window.crypto.getRandomValues(arr);
+            return pool[arr[0] % pool.length];
+        }
+        return pool[Math.floor(Math.random() * pool.length)];
+    };
+    const chars = [pick(upper), pick(upper), pick(lower), pick(lower), pick(nums), pick(nums), pick(syms), pick(syms)];
+    while (chars.length < 13) chars.push(pick(all));
+    for (let i = chars.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    pwInput.value = chars.join('');
+    pwInput.type = 'text';
+    const toggleBtn = pwInput.parentElement ? pwInput.parentElement.querySelector('button') : null;
+    const icon = toggleBtn ? toggleBtn.querySelector('.material-symbols-outlined') : null;
+    if (icon) icon.textContent = 'visibility_off';
+    updateSignupPasswordUI(false);
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(pwInput.value).catch(() => {});
+    }
+    showAuthToast('Strong password generated and copied to clipboard.');
+}
+window.suggestStrongPassword = suggestStrongPassword;
+
 function initAuth() {
-    if (window.location.hash === '#register') {
+    const initialMode = {{ (auth_mode or '') | tojson }};
+    if (window.location.hash === '#register' || initialMode === 'register') {
         setAuthMode('register');
     } else {
         setAuthMode('login');
@@ -538,6 +926,65 @@ function initAuth() {
             }
         });
     });
+
+    // Preserve signup email across validation retries & refreshes
+    const regEmail = document.getElementById('registerEmail');
+    if (regEmail) {
+        if (!regEmail.value) {
+            const savedEmail = localStorage.getItem('jobsnap_auth_register_email');
+            if (savedEmail) regEmail.value = savedEmail;
+        } else {
+            localStorage.setItem('jobsnap_auth_register_email', regEmail.value);
+        }
+        regEmail.addEventListener('input', function() {
+            if (this.value) {
+                localStorage.setItem('jobsnap_auth_register_email', this.value);
+            } else {
+                localStorage.removeItem('jobsnap_auth_register_email');
+            }
+        });
+    }
+
+    const regPassword = document.getElementById('registerPassword');
+    if (regPassword) {
+        regPassword.addEventListener('input', function() {
+            updateSignupPasswordUI(false);
+        });
+        updateSignupPasswordUI(false);
+    }
+
+    const signUpForm = document.getElementById('signUpForm');
+    if (signUpForm && !signUpForm.dataset.bound) {
+        signUpForm.dataset.bound = '1';
+        signUpForm.addEventListener('submit', function(e) {
+            const emailVal = regEmail ? regEmail.value.trim() : '';
+            if (regEmail && emailVal) {
+                localStorage.setItem('jobsnap_auth_register_email', emailVal);
+            }
+            const inlineErr = document.getElementById('registerInlineError');
+            if (!emailVal || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailVal)) {
+                e.preventDefault();
+                if (inlineErr) {
+                    inlineErr.textContent = 'Enter a valid email address to create your account.';
+                    inlineErr.classList.remove('hidden');
+                }
+                showAuthToast('Enter a valid email address to create your account.');
+                if (regEmail) regEmail.focus();
+                return;
+            }
+            const state = updateSignupPasswordUI(true);
+            if (state && !state.rulesMet) {
+                e.preventDefault();
+                const msg = 'Password needs 8+ characters, 1 uppercase letter, and 1 number.';
+                if (inlineErr) {
+                    inlineErr.textContent = msg;
+                    inlineErr.classList.remove('hidden');
+                }
+                showAuthToast(msg);
+                if (regPassword) regPassword.focus();
+            }
+        });
+    }
 }
 
 document.addEventListener('DOMContentLoaded', initAuth);
@@ -551,5 +998,86 @@ window.addEventListener('hashchange', function () {
 if (document.readyState === 'complete' || document.readyState === 'interactive') {
     initAuth();
 }
+
+window.signInWithAdminPasskey = async function () {
+    const btn = document.getElementById('adminPasskeySignInBtn');
+    const errEl = document.getElementById('adminPasskeyError');
+    const setErr = (m) => {
+        if (errEl) {
+            errEl.textContent = m;
+            errEl.classList.remove('hidden');
+        }
+        showAuthToast(m);
+    };
+    const b64urlToBuf = (b64url) => {
+        const pad = '='.repeat((4 - (b64url.length % 4)) % 4);
+        const b64 = (b64url + pad).replace(/-/g, '+').replace(/_/g, '/');
+        const raw = atob(b64);
+        const arr = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+        return arr.buffer;
+    };
+    const bufToB64url = (buf) => {
+        const bytes = new Uint8Array(buf);
+        let str = '';
+        for (let i = 0; i < bytes.length; i++) str += String.fromCharCode(bytes[i]);
+        return btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    };
+
+    if (!window.PublicKeyCredential || !navigator.credentials) {
+        setErr('This browser does not support Biometric Passkeys.');
+        return;
+    }
+    if (btn) btn.disabled = true;
+    if (errEl) errEl.classList.add('hidden');
+    try {
+        const optResp = await fetch('/api/admin/passkeys/login/options', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+        });
+        const optData = await optResp.json().catch(() => ({}));
+        if (!optResp.ok || !optData.success) {
+            setErr(optData.error || 'Could not start biometric login.');
+            return;
+        }
+        const pubKey = optData.options;
+        pubKey.challenge = b64urlToBuf(pubKey.challenge);
+        if (Array.isArray(pubKey.allowCredentials)) {
+            pubKey.allowCredentials = pubKey.allowCredentials.map((c) => ({
+                ...c,
+                id: b64urlToBuf(c.id),
+            }));
+        }
+        const assertion = await navigator.credentials.get({ publicKey: pubKey });
+        const payload = {
+            credential: {
+                id: assertion.id,
+                rawId: bufToB64url(assertion.rawId),
+                type: assertion.type,
+                response: {
+                    authenticatorData: bufToB64url(assertion.response.authenticatorData),
+                    clientDataJSON: bufToB64url(assertion.response.clientDataJSON),
+                    signature: bufToB64url(assertion.response.signature),
+                    userHandle: assertion.response.userHandle ? bufToB64url(assertion.response.userHandle) : null,
+                },
+            },
+        };
+        const verResp = await fetch('/api/admin/passkeys/login/verify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        const verData = await verResp.json().catch(() => ({}));
+        if (!verResp.ok || !verData.success) {
+            setErr(verData.error || 'Biometric verification failed.');
+            return;
+        }
+        window.location.href = verData.redirect_url || '/admin/company-verifications';
+    } catch (err) {
+        setErr(err?.name === 'NotAllowedError' ? 'Biometric verification cancelled.' : (err?.message || 'Biometric login failed.'));
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+};
 </script>
 {% endblock %}

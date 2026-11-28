@@ -1,0 +1,179 @@
+{% extends "base.html" %}
+{% block title %}Admin Biometric Security - AI JobSnap{% endblock %}
+{% block content %}
+<main class="max-w-5xl mx-auto px-container-padding py-8 flex-1 flex flex-col gap-6 w-full">
+    {% include "partials/_admin_tabs.html" %}
+
+    <section class="border border-outline-variant rounded-xl p-6 bg-surface-container">
+        <div class="flex flex-wrap items-start justify-between gap-3 mb-5">
+            <div>
+                <p class="font-data-mono text-[10px] text-primary uppercase tracking-widest mb-1">Admin Authentication</p>
+                <h1 class="font-headline-lg text-on-surface text-[20px] font-bold">Biometric Passkeys (Admin Only)</h1>
+                <p class="font-body-sm text-[12.5px] text-on-surface-variant mt-1">
+                    Register Windows Hello, macOS Touch ID, or phone Face ID / Fingerprint. Once at least one passkey is registered, password login is automatically disabled for your admin account.
+                </p>
+            </div>
+            {% if passkeys %}
+            <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/35 px-3 py-1 font-data-mono text-[11px] font-bold uppercase">
+                <span class="material-symbols-outlined text-[14px]">fingerprint</span>
+                Biometric-Only Active
+            </span>
+            {% else %}
+            <span class="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35 px-3 py-1 font-data-mono text-[11px] font-bold uppercase">
+                Password Fallback Active
+            </span>
+            {% endif %}
+        </div>
+
+        {% if is_ip_host %}
+        <div class="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-[12.5px] text-amber-800 dark:text-amber-200">
+            <strong>Use <code>localhost</code> instead of <code>127.0.0.1</code>:</strong> Browser WebAuthn passkeys require a hostname like
+            <a href="http://localhost:5000/admin/security" class="underline font-bold">http://localhost:5000/admin/security</a> (or HTTPS in production).
+        </div>
+        {% endif %}
+
+        <div class="rounded-xl border border-outline-variant bg-surface-container-lowest p-4 mb-6">
+            <label for="passkeyDeviceName" class="block font-data-mono text-[10.5px] text-on-surface-variant uppercase tracking-wider mb-1.5">
+                Device Label
+            </label>
+            <div class="flex flex-wrap items-center gap-2.5">
+                <input id="passkeyDeviceName" type="text" maxlength="80" placeholder="e.g. Musab Windows Laptop (Hello)"
+                    class="flex-1 min-w-[220px] bg-surface border border-outline-variant rounded-lg px-3 py-2 text-[13px] text-on-surface focus:border-primary focus:outline-none">
+                <button type="button" id="registerAdminPasskeyBtn" onclick="window.registerAdminPasskey()"
+                    class="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-primary text-on-primary font-semibold text-[13px] hover:opacity-90 cursor-pointer">
+                    <span class="material-symbols-outlined text-[18px]">fingerprint</span>
+                    <span>Register Biometric Passkey</span>
+                </button>
+            </div>
+            <p id="passkeyStatusMsg" class="mt-2.5 text-[12.5px] font-semibold hidden"></p>
+            <p class="mt-2 text-[11.5px] text-on-surface-variant">
+                Tip: Register 2 devices (e.g. your laptop + phone) so you never lose admin access if one device is reset.
+            </p>
+        </div>
+
+        <h2 class="font-headline-md text-on-surface text-[15px] font-bold mb-3">Registered Admin Passkeys ({{ passkeys|length }})</h2>
+        {% if passkeys %}
+        <div class="space-y-2.5">
+            {% for pk in passkeys %}
+            <div class="rounded-xl border border-outline-variant bg-surface-container-lowest p-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div class="flex items-center gap-3">
+                    <span class="material-symbols-outlined text-primary text-[22px]">passkey</span>
+                    <div>
+                        <div class="font-semibold text-[13.5px] text-on-surface">{{ pk.device_name }}</div>
+                        <div class="font-data-mono text-[11px] text-on-surface-variant">
+                            Added: {{ (pk.created_at or '')[:16].replace('T', ' ') }} UTC
+                            {% if pk.last_used_at %} · Last used: {{ pk.last_used_at[:16].replace('T', ' ') }} UTC{% endif %}
+                        </div>
+                    </div>
+                </div>
+                <form method="POST" action="{{ url_for('admin_delete_passkey', passkey_id=pk.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <button type="submit"
+                        class="px-3 py-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-400 font-semibold text-[12px] hover:bg-rose-500/20 cursor-pointer">
+                        Remove
+                    </button>
+                </form>
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="rounded-lg border border-dashed border-outline-variant px-4 py-6 text-center text-[12.5px] text-on-surface-variant">
+            No biometric passkeys registered yet. Register your device above to lock admin login to biometric-only.
+        </p>
+        {% endif %}
+    </section>
+</main>
+
+<script>
+(function () {
+    function b64urlToBuf(b64url) {
+        const pad = '='.repeat((4 - (b64url.length % 4)) % 4);
+        const b64 = (b64url + pad).replace(/-/g, '+').replace(/_/g, '/');
+        const raw = atob(b64);
+        const arr = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+        return arr.buffer;
+    }
+
+    function bufToB64url(buf) {
+        const bytes = new Uint8Array(buf);
+        let str = '';
+        for (let i = 0; i < bytes.length; i++) str += String.fromCharCode(bytes[i]);
+        return btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    function setMsg(text, ok) {
+        const el = document.getElementById('passkeyStatusMsg');
+        if (!el) return;
+        el.textContent = text;
+        el.classList.remove('hidden', 'text-emerald-600', 'text-rose-600');
+        el.classList.add(ok ? 'text-emerald-600' : 'text-rose-600');
+    }
+
+    window.registerAdminPasskey = async function () {
+        if (!window.PublicKeyCredential || !navigator.credentials) {
+            setMsg('This browser does not support WebAuthn Biometric Passkeys.', false);
+            return;
+        }
+        const btn = document.getElementById('registerAdminPasskeyBtn');
+        const deviceName = (document.getElementById('passkeyDeviceName')?.value || '').trim() || 'Windows Hello / Biometric Device';
+        if (btn) btn.disabled = true;
+        setMsg('Prompting your device for biometric verification...', true);
+
+        try {
+            const optResp = await fetch('/api/admin/passkeys/register/options', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+            });
+            const optData = await optResp.json().catch(() => ({}));
+            if (!optResp.ok || !optData.success) {
+                setMsg(optData.error || 'Could not start passkey registration.', false);
+                return;
+            }
+
+            const pubKey = optData.options;
+            pubKey.challenge = b64urlToBuf(pubKey.challenge);
+            pubKey.user.id = b64urlToBuf(pubKey.user.id);
+            if (Array.isArray(pubKey.excludeCredentials)) {
+                pubKey.excludeCredentials = pubKey.excludeCredentials.map((c) => ({
+                    ...c,
+                    id: b64urlToBuf(c.id),
+                }));
+            }
+
+            const cred = await navigator.credentials.create({ publicKey: pubKey });
+            const payload = {
+                device_name: deviceName,
+                credential: {
+                    id: cred.id,
+                    rawId: bufToB64url(cred.rawId),
+                    type: cred.type,
+                    response: {
+                        attestationObject: bufToB64url(cred.response.attestationObject),
+                        clientDataJSON: bufToB64url(cred.response.clientDataJSON),
+                    },
+                },
+            };
+
+            const verResp = await fetch('/api/admin/passkeys/register/verify', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+            const verData = await verResp.json().catch(() => ({}));
+            if (!verResp.ok || !verData.success) {
+                setMsg(verData.error || 'Could not verify biometric passkey.', false);
+                return;
+            }
+
+            setMsg(verData.message || 'Biometric passkey registered!', true);
+            setTimeout(() => window.location.reload(), 600);
+        } catch (err) {
+            setMsg(err?.name === 'NotAllowedError' ? 'Biometric prompt was cancelled.' : (err?.message || 'Biometric registration failed.'), false);
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    };
+})();
+</script>
+{% endblock %}

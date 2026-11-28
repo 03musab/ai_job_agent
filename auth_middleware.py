@@ -58,5 +58,47 @@ def require_company_owner(f):
     return decorated_function
 
 
+def require_verified_company(f):
+    """
+    Enforce that a recruiter has created AND verified their company before
+    accessing the Recruiter Dashboard, posting jobs, or managing applicants.
+    """
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        if not current_user.is_authenticated:
+            if request.path.startswith('/api/'):
+                return jsonify({'success': False, 'error': 'Authentication required.'}), 401
+            return redirect(url_for('login'))
+        if getattr(current_user, 'role', None) != 'recruiter':
+            if request.path.startswith('/api/'):
+                return jsonify({'success': False, 'error': 'Recruiter role required.'}), 403
+            return redirect(url_for('dashboard'))
+
+        from app import JobDatabase
+        company = JobDatabase().get_company_by_recruiter(current_user.id)
+        status = (company.get('verification_status') or 'unverified') if company else 'unverified'
+        if not company or status != 'verified':
+            if request.path.startswith('/api/'):
+                msg = (
+                    'Your company verification is currently under review. '
+                    'You will unlock dashboard and job posting access once approved.'
+                    if status == 'pending_review'
+                    else 'Please add and verify your company in onboarding before accessing this feature.'
+                )
+                return jsonify({
+                    'success': False,
+                    'error': msg,
+                    'verification_status': status,
+                    'redirect_url': url_for('onboarding'),
+                }), 403
+            if status == 'pending_review':
+                flash('Your company verification is under review. Dashboard access unlocks once approved.', 'info')
+            else:
+                flash('Please add and verify your company to unlock the Recruiter Dashboard and job posting.', 'warning')
+            return redirect(url_for('onboarding'))
+        return f(*args, **kwargs)
+    return decorated_function
+
+
 # Alias for backward compatibility
 require_recruiter_company_owner = require_company_owner

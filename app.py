@@ -52,7 +52,7 @@ from sqlalchemy import inspect
 from bs4 import BeautifulSoup
 from celery import Celery
 from celery.schedules import crontab
-from flask import Flask, abort, flash, jsonify, redirect, render_template, request, url_for, Response, stream_with_context, session
+from flask import Flask, abort, flash, has_request_context, jsonify, make_response, redirect, render_template, request, url_for, Response, stream_with_context, session
 from flask_login import (LoginManager, UserMixin, current_user, login_required,
                          login_user, logout_user)
 from google.auth.transport.requests import Request
@@ -121,8 +121,23 @@ from ai_utils import safe_ai_request
 from learning_models import LearningPath, LearningModule, UserLearningProgress
 from extensions import db
 from database import connect_database, is_postgres_configured
-from auth_middleware import require_admin, require_role, require_company_owner, require_recruiter_company_owner
-from company_validation import validate_company, sanitize_company_data
+from auth_middleware import (
+    require_admin,
+    require_role,
+    require_company_owner,
+    require_recruiter_company_owner,
+    require_verified_company,
+)
+from company_validation import (
+    validate_company,
+    sanitize_company_data,
+    validate_work_email_for_company,
+    check_domain_has_mx,
+    validate_verification_document,
+    extract_domain_from_url,
+    compute_file_sha256,
+    render_safe_doc_preview_png,
+)
 
 if os.environ.get('ENABLE_GEVENT_PATCH', '0') == '1':
     gevent.monkey.patch_all(ssl=False)
@@ -1519,6 +1534,30 @@ class JobDatabase:
                 FOREIGN KEY(user_id) REFERENCES users(id)
             )
         """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS password_reset_tokens (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                token_hash TEXT UNIQUE NOT NULL,
+                expires_at TEXT NOT NULL,
+                used_at TEXT,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(user_id) REFERENCES users(id)
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS admin_passkeys (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                credential_id TEXT UNIQUE NOT NULL,
+                public_key TEXT NOT NULL,
+                sign_count INTEGER DEFAULT 0,
+                device_name TEXT DEFAULT 'Biometric Passkey',
+                created_at TEXT NOT NULL,
+                last_used_at TEXT,
+                FOREIGN KEY(user_id) REFERENCES users(id)
+            )
+        """)
 
         # --- Jobs Table ---
         cursor.execute('''
@@ -1732,8 +1771,53 @@ class JobDatabase:
                 headquarters TEXT,
                 founded INTEGER,
                 linkedin TEXT,
+                verification_status TEXT DEFAULT 'unverified',
+                verification_method TEXT DEFAULT '',
+                work_email TEXT DEFAULT '',
+                verified_domain TEXT DEFAULT '',
+                verification_doc_path TEXT DEFAULT '',
+                verification_notes TEXT DEFAULT '',
+                verified_at TEXT,
+                reviewed_by INTEGER,
                 created_at TEXT,
                 updated_at TEXT,
+                FOREIGN KEY(recruiter_id) REFERENCES users(id)
+            )
+        ''')
+        cursor.execute("PRAGMA table_info(companies)")
+        company_existing_cols = {col[1] for col in cursor.fetchall()}
+        for col_name, col_def in (
+            ('verification_status', "TEXT DEFAULT 'unverified'"),
+            ('verification_method', "TEXT DEFAULT ''"),
+            ('work_email', "TEXT DEFAULT ''"),
+            ('verified_domain', "TEXT DEFAULT ''"),
+            ('verification_doc_path', "TEXT DEFAULT ''"),
+            ('verification_notes', "TEXT DEFAULT ''"),
+            ('verified_at', 'TEXT'),
+            ('reviewed_by', 'INTEGER'),
+        ):
+            if col_name not in company_existing_cols:
+                try:
+                    cursor.execute(f"ALTER TABLE companies ADD COLUMN {col_name} {col_def}")
+                    conn.commit()
+                except Exception as col_err:
+                    logger.debug(f"Could not add companies.{col_name}: {col_err}")
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
+
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS company_verification_tokens (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                recruiter_id INTEGER NOT NULL,
+                work_email TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                code_hash TEXT NOT NULL,
+                attempts INTEGER DEFAULT 0,
+                expires_at TEXT NOT NULL,
+                used_at TEXT,
+                created_at TEXT NOT NULL,
                 FOREIGN KEY(recruiter_id) REFERENCES users(id)
             )
         ''')
@@ -2199,8 +2283,14 @@ class JobDatabase:
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (clean_username, password_hash, role, clean_email, bool(is_pro), account_status, bool(onboarding_completed), clean_google_sub, clean_avatar_url, new_session_token))
             conn.commit()
+            new_user_id = cursor.lastrowid
             logger.info(f"Created user: {clean_username} with role: {role}")
-            return cursor.lastrowid
+            if new_user_id:
+                try:
+                    self.seed_welcome_notifications(new_user_id, role=role)
+                except Exception as notif_err:
+                    logger.debug(f"Skipped seeding welcome notifications for user {new_user_id}: {notif_err}")
+            return new_user_id
         except _DB_INTEGRITY_ERRORS:
             try:
                 conn.rollback()
@@ -2211,6 +2301,77 @@ class JobDatabase:
         except sqlite3.OperationalError as e:
             logger.error(f"Database operational error during user creation: {e}")
             return None
+        finally:
+            conn.close()
+
+    def seed_welcome_notifications(self, user_id: int, role: str = 'seeker') -> int:
+        """Seed default welcome notifications for a newly joined user (idempotent)."""
+        conn = connect_database(self.db_path, timeout=10)
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                "SELECT 1 FROM user_reminders WHERE user_id = ? AND source_type LIKE 'welcome_%' LIMIT 1",
+                (user_id,),
+            )
+            if cursor.fetchone() is not None:
+                return 0
+
+            now = datetime.datetime.utcnow().isoformat()
+            if (role or '').lower() == 'recruiter':
+                defaults = [
+                    (
+                        'welcome_post_job',
+                        'Welcome to AI JobSnap Recruiter!',
+                        'Publish your first verified requisition with Target Skills to unlock automatic AI candidate ranking.',
+                    ),
+                    (
+                        'welcome_company',
+                        'Complete your Company Profile',
+                        'Upload your company logo, bio, and headquarters so your job posts stand out to applicants.',
+                    ),
+                    (
+                        'welcome_outreach',
+                        'Explore Outreach Studio',
+                        'Save reusable outreach templates in Message Vault and track candidate follow-ups in one place.',
+                    ),
+                ]
+            else:
+                defaults = [
+                    (
+                        'welcome_profile',
+                        'Welcome to AI JobSnap!',
+                        'Upload your resume in Profile Settings to unlock AI Resume Match scores and 1-click Assisted Apply.',
+                    ),
+                    (
+                        'welcome_dashboard',
+                        'Run your first Live Job Scan',
+                        'Enter your target role in Job Matches to scrape fresh openings and save a 1-click search preset.',
+                    ),
+                    (
+                        'welcome_roadmap',
+                        'Build a Skill Gap Roadmap',
+                        'Compare your resume against any target role to generate a personalized week-by-week learning plan.',
+                    ),
+                ]
+
+            inserted = 0
+            for src_type, title, note in defaults:
+                cursor.execute(
+                    """
+                    INSERT INTO user_reminders (
+                        user_id, source_type, contact_id, contact_name, company,
+                        title, note, remind_at, is_completed, is_read,
+                        calendar_event_id, calendar_html_link, created_at
+                    ) VALUES (?, ?, NULL, '', '', ?, ?, ?, 0, 0, '', '', ?)
+                    """,
+                    (user_id, src_type, title, note, now, now),
+                )
+                inserted += 1
+            conn.commit()
+            return inserted
+        except Exception as e:
+            logger.error(f"Error seeding welcome notifications for user {user_id}: {e}")
+            return 0
         finally:
             conn.close()
 
@@ -2785,10 +2946,11 @@ class JobDatabase:
         return cursor.fetchone() is not None
 
     def _user_scope_clause(self, cursor, user_id: int) -> str:
-        """Scope user queries strictly to own jobs, public/unassigned seeds, and native recruiter posts."""
+        """Scope user queries strictly to own jobs, public/unassigned seeds, and active native recruiter posts."""
+        active_recruiter_post = "(posted_by_recruiter_id IS NOT NULL AND COALESCE(LOWER(status), '') NOT IN ('archived', 'closed'))"
         if self._user_has_own_jobs(cursor, user_id):
-            return "(user_id = ? OR posted_by_recruiter_id IS NOT NULL)"
-        return "(user_id = ? OR user_id IS NULL OR posted_by_recruiter_id IS NOT NULL)"
+            return f"(user_id = ? OR {active_recruiter_post})"
+        return f"(user_id = ? OR user_id IS NULL OR {active_recruiter_post})"
 
     def get_jobs_for_user(self, user_id: int, limit=100, offset=0,
                              sort_by='found_date', sort_order='DESC',
@@ -2977,7 +3139,7 @@ class JobDatabase:
                 UPDATE users SET
                     email_recipients = ?, send_excel_attachment = ?
                 WHERE id = ?
-            ''', (email_recipients, int(bool(send_excel_attachment)), user_id))
+            ''', (email_recipients, bool(send_excel_attachment), user_id))
             conn.commit()
             return cursor.rowcount > 0
         except Exception as e:
@@ -3001,12 +3163,12 @@ class JobDatabase:
         conn = connect_database(self.db_path, timeout=10)
         cursor = conn.cursor()
         try:
-            applied_val = 1 if status in ('applied', 'interview', 'offered') else 0
+            applied_val = status in ('applied', 'interview', 'offered')
             cursor.execute('''
                 UPDATE jobs
                 SET status = ?, notes = ?, applied = ?
-                WHERE id = ? AND (user_id = ? OR user_id IS NULL)
-            ''', (status, notes, applied_val, job_id, user_id))
+                WHERE id = ? AND (user_id = ? OR posted_by_recruiter_id = ? OR user_id IS NULL)
+            ''', (status, notes, applied_val, job_id, user_id, user_id))
             conn.commit()
             return cursor.rowcount > 0
         except Exception as e:
@@ -3654,7 +3816,7 @@ class JobDatabase:
         cursor = conn.cursor()
         try:
             cursor.execute(
-                "SELECT COUNT(*) FROM jobs WHERE posted_by_recruiter_id = ?",
+                "SELECT COUNT(*) FROM jobs WHERE posted_by_recruiter_id = ? AND COALESCE(LOWER(status), '') NOT IN ('archived', 'closed')",
                 (recruiter_id,)
             )
             active_jobs = cursor.fetchone()[0]
@@ -3708,6 +3870,7 @@ class JobDatabase:
                        (SELECT COUNT(*) FROM job_applications ja WHERE ja.job_id = j.id) as application_count
                 FROM jobs j
                 WHERE j.posted_by_recruiter_id = ?
+                  AND COALESCE(LOWER(j.status), '') NOT IN ('archived', 'closed')
                 ORDER BY j.posted_date DESC
                 LIMIT 20
             ''', (recruiter_id,))
@@ -3915,6 +4078,7 @@ class JobDatabase:
                        (SELECT COUNT(*) FROM job_applications ja WHERE ja.job_id = j.id) as app_count
                 FROM jobs j
                 WHERE j.posted_by_recruiter_id = ?
+                  AND COALESCE(LOWER(j.status), '') NOT IN ('archived', 'closed')
                 ORDER BY j.posted_date DESC
                 LIMIT 20
             ''', (recruiter_id,))
@@ -4132,8 +4296,192 @@ class JobDatabase:
             'company_size': company.get('company_size', ''),
             'headquarters': company.get('headquarters', ''),
             'founded': company.get('founded'),
+            'verification_status': company.get('verification_status') or 'unverified',
+            'verification_method': company.get('verification_method') or '',
+            'verified_domain': company.get('verified_domain') or '',
             'profile_completion': completion,
         }
+
+    def set_user_role_pending_onboarding(self, user_id: int, role: str) -> bool:
+        """Persist a user's selected role without marking onboarding_completed = True."""
+        conn = connect_database(self.db_path, timeout=10)
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                "UPDATE users SET role = ?, onboarding_completed = ? WHERE id = ?",
+                (role, False, user_id),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+        except Exception as e:
+            logger.error(f"Error setting pending role for user {user_id}: {e}")
+            return False
+        finally:
+            conn.close()
+
+    def is_company_verified(self, recruiter_id: int) -> bool:
+        company = self.get_company_by_recruiter(recruiter_id)
+        return bool(company and (company.get('verification_status') or 'unverified') == 'verified')
+
+    def update_company_verification(
+        self,
+        recruiter_id: int,
+        status: str,
+        method: Optional[str] = None,
+        work_email: Optional[str] = None,
+        verified_domain: Optional[str] = None,
+        doc_path: Optional[str] = None,
+        notes: Optional[str] = None,
+        reviewed_by: Optional[int] = None,
+    ) -> bool:
+        conn = connect_database(self.db_path, timeout=10)
+        cursor = conn.cursor()
+        try:
+            now = datetime.datetime.utcnow().isoformat()
+            sets = ["verification_status = ?", "updated_at = ?"]
+            params: List[Any] = [status, now]
+            if method is not None:
+                sets.append("verification_method = ?")
+                params.append(method)
+            if work_email is not None:
+                sets.append("work_email = ?")
+                params.append(work_email)
+            if verified_domain is not None:
+                sets.append("verified_domain = ?")
+                params.append(verified_domain)
+            if doc_path is not None:
+                sets.append("verification_doc_path = ?")
+                params.append(doc_path)
+            if notes is not None:
+                sets.append("verification_notes = ?")
+                params.append(notes)
+            if reviewed_by is not None:
+                sets.append("reviewed_by = ?")
+                params.append(reviewed_by)
+            if status == 'verified':
+                sets.append("verified_at = ?")
+                params.append(now)
+            elif status == 'unverified':
+                sets.append("verified_at = NULL")
+            params.append(recruiter_id)
+            cursor.execute(f"UPDATE companies SET {', '.join(sets)} WHERE recruiter_id = ?", tuple(params))
+            conn.commit()
+            return cursor.rowcount > 0
+        except Exception as e:
+            logger.error(f"Error updating company verification for recruiter {recruiter_id}: {e}")
+            return False
+        finally:
+            conn.close()
+
+    def list_companies_for_verification(self, status: Optional[str] = None) -> List[Dict]:
+        conn = connect_database(self.db_path, timeout=10)
+        cursor = conn.cursor()
+        try:
+            where = ""
+            params: Tuple[Any, ...] = ()
+            if status:
+                where = "WHERE COALESCE(NULLIF(c.verification_status, ''), 'unverified') = ?"
+                params = (status,)
+            cursor.execute(f"""
+                SELECT c.*, u.username AS recruiter_username, u.email AS recruiter_email
+                FROM companies c
+                JOIN users u ON u.id = c.recruiter_id
+                {where}
+                ORDER BY
+                    CASE COALESCE(NULLIF(c.verification_status, ''), 'unverified')
+                        WHEN 'pending_review' THEN 0
+                        WHEN 'unverified' THEN 1
+                        WHEN 'rejected' THEN 2
+                        ELSE 3
+                    END,
+                    c.updated_at DESC
+            """, params)
+            rows = cursor.fetchall()
+            cols = [desc[0] for desc in cursor.description]
+            return [dict(zip(cols, r)) for r in rows]
+        except Exception as e:
+            logger.error(f"Error listing companies for verification: {e}")
+            return []
+        finally:
+            conn.close()
+
+    def add_admin_passkey(self, user_id: int, credential_id: str, public_key: str, sign_count: int = 0, device_name: str = 'Biometric Passkey') -> Optional[int]:
+        conn = connect_database(self.db_path, timeout=10)
+        cursor = conn.cursor()
+        try:
+            now = datetime.datetime.utcnow().isoformat()
+            cursor.execute(
+                """
+                INSERT INTO admin_passkeys (user_id, credential_id, public_key, sign_count, device_name, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (user_id, credential_id, public_key, int(sign_count or 0), (device_name or 'Biometric Passkey')[:80], now),
+            )
+            conn.commit()
+            return cursor.lastrowid
+        except Exception as e:
+            logger.error(f"Error adding admin passkey for user {user_id}: {e}")
+            return None
+        finally:
+            conn.close()
+
+    def list_admin_passkeys(self, user_id: Optional[int] = None) -> List[Dict]:
+        conn = connect_database(self.db_path, timeout=10)
+        cursor = conn.cursor()
+        try:
+            if user_id is not None:
+                cursor.execute(
+                    "SELECT * FROM admin_passkeys WHERE user_id = ? ORDER BY created_at DESC",
+                    (user_id,),
+                )
+            else:
+                cursor.execute("SELECT * FROM admin_passkeys ORDER BY created_at DESC")
+            rows = cursor.fetchall()
+            cols = [d[0] for d in cursor.description]
+            return [dict(zip(cols, r)) for r in rows]
+        except Exception as e:
+            logger.error(f"Error listing admin passkeys: {e}")
+            return []
+        finally:
+            conn.close()
+
+    def get_admin_passkey_by_credential_id(self, credential_id: str) -> Optional[Dict]:
+        conn = connect_database(self.db_path, timeout=10)
+        cursor = conn.cursor()
+        try:
+            cursor.execute("SELECT * FROM admin_passkeys WHERE credential_id = ? LIMIT 1", (credential_id,))
+            row = cursor.fetchone()
+            if not row:
+                return None
+            cols = [d[0] for d in cursor.description]
+            return dict(zip(cols, row))
+        except Exception as e:
+            logger.error(f"Error fetching admin passkey: {e}")
+            return None
+        finally:
+            conn.close()
+
+    def update_admin_passkey_sign_count(self, credential_id: str, new_sign_count: int) -> None:
+        conn = connect_database(self.db_path, timeout=10)
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                "UPDATE admin_passkeys SET sign_count = ?, last_used_at = ? WHERE credential_id = ?",
+                (int(new_sign_count or 0), datetime.datetime.utcnow().isoformat(), credential_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def delete_admin_passkey(self, passkey_id: int, user_id: int) -> bool:
+        conn = connect_database(self.db_path, timeout=10)
+        cursor = conn.cursor()
+        try:
+            cursor.execute("DELETE FROM admin_passkeys WHERE id = ? AND user_id = ?", (passkey_id, user_id))
+            conn.commit()
+            return cursor.rowcount > 0
+        finally:
+            conn.close()
 
 class OutreachDatabase:
     """Manages the SQLite database for all outreach activities."""
@@ -7856,49 +8204,16 @@ def _build_pro_invite_email_bodies(name: str, username: str, setup_link: str) ->
 
 
 def _send_password_setup_email(email_address: str, name: str, username: str, token: str):
-    mail_server = os.environ.get('MAIL_SERVER')
-    mail_username = os.environ.get('MAIL_USERNAME')
-    mail_password = os.environ.get('MAIL_PASSWORD')
-    smtp_configured = all((mail_server, mail_username, mail_password))
-    if not smtp_configured and not os.path.exists('token.pickle'):
-        raise RuntimeError('Email delivery is not configured. Set MAIL_SERVER, MAIL_USERNAME, and MAIL_PASSWORD.')
-
-    public_url = os.environ.get('PUBLIC_APP_URL', '').strip() or 'https://app.jobsnap.me'
-    parsed_url = urlsplit(public_url)
-    if not parsed_url.netloc or (
-        os.environ.get('FLASK_ENV') == 'production' and parsed_url.scheme != 'https'
-    ):
-        raise RuntimeError('PUBLIC_APP_URL must be an absolute HTTPS URL in production.')
-
+    public_url = _get_public_base_url()
     setup_path = url_for('set_password', token=token).lstrip('/')
     setup_link = urljoin(public_url.rstrip('/') + '/', setup_path)
     plain_body, html_body = _build_pro_invite_email_bodies(name, username, setup_link)
-    message = MIMEMultipart('alternative')
-    message['Subject'] = 'Welcome to AI JobSnap Pro - Set Up Your Account'
-    mail_from = os.environ.get('MAIL_FROM') or mail_username
-    if mail_from:
-        message['From'] = mail_from
-    message['To'] = email_address
-    message.attach(MIMEText(plain_body, 'plain', 'utf-8'))
-    message.attach(MIMEText(html_body, 'html', 'utf-8'))
-
-    if not smtp_configured:
-        if _send_mime_via_gmail_token(message):
-            return
-        raise RuntimeError('Email delivery is not configured. Set MAIL_SERVER, MAIL_USERNAME, and MAIL_PASSWORD.')
-
-    port = int(os.environ.get('MAIL_PORT', '587'))
-    if port == 465:
-        with smtplib.SMTP_SSL(mail_server, port, timeout=15, context=ssl.create_default_context()) as server:
-            server.login(mail_username, mail_password)
-            server.send_message(message)
-    else:
-        with smtplib.SMTP(mail_server, port, timeout=15) as server:
-            server.ehlo()
-            server.starttls(context=ssl.create_default_context())
-            server.ehlo()
-            server.login(mail_username, mail_password)
-            server.send_message(message)
+    _send_transactional_email(
+        to_email=email_address,
+        subject='Welcome to AI JobSnap Pro - Set Up Your Account',
+        plain_body=plain_body,
+        html_body=html_body,
+    )
 
 
 def _invite_pro_user(email_address: str, name: str) -> str:
@@ -8150,34 +8465,57 @@ def set_password(token):
     return render_template('set_password.html')
 
 
+def _validate_signup_password(password: str) -> Optional[str]:
+    """Enforce baseline signup password rules: 8+ chars, 1 uppercase, 1 number."""
+    if len(password) < 8:
+        return 'Password must be at least 8 characters long.'
+    if not any(ch.isupper() for ch in password):
+        return 'Password must include at least 1 uppercase letter (A-Z).'
+    if not any(ch.isdigit() for ch in password):
+        return 'Password must include at least 1 number (0-9).'
+    return None
+
+
 @app.route('/register', methods=['GET', 'POST'])
 def register():
     if current_user.is_authenticated:
         return _auth_redirect_for_user(current_user)
     if request.method == 'POST':
+        raw_email = (request.form.get('email') or '').strip().lower()
         if not _check_rate_limit('register', _client_ip(), 10, 600):
             flash('Too many signup attempts. Please wait a few minutes and try again.', 'danger')
-            return render_template('login.html', now=datetime.datetime.now(), admin_login=False), 429
+            return render_template(
+                'login.html',
+                now=datetime.datetime.now(),
+                admin_login=False,
+                register_email=raw_email,
+                auth_mode='register',
+            ), 429
         provided_username = request.form.get('username', '').strip()
         password = request.form.get('password', '')
-        email = request.form.get('email', '').strip().lower()
+        email = raw_email
         role = request.form.get('role', 'seeker')
+
+        def _redirect_register_with_email(msg: str):
+            if email:
+                session['_register_email'] = email
+            flash(msg, 'danger')
+            return redirect(url_for('login') + '#register')
+
         if role not in ('seeker', 'recruiter'):
-            flash('Invalid account role.', 'danger')
-            return redirect(url_for('login') + '#register')
+            return _redirect_register_with_email('Invalid account role.')
         if not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', email):
-            flash('Enter a valid email address to create your account.', 'danger')
-            return redirect(url_for('login') + '#register')
-        if len(password) < 8:
-            flash('Choose a password with at least 8 characters.', 'danger')
-            return redirect(url_for('login') + '#register')
+            return _redirect_register_with_email('Enter a valid email address to create your account.')
+        pw_error = _validate_signup_password(password)
+        if pw_error:
+            return _redirect_register_with_email(pw_error)
         if provided_username:
             if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{2,23}', provided_username):
-                flash('Username must be 3-24 characters using only letters, numbers, dots, underscores, or hyphens.', 'danger')
-                return redirect(url_for('login') + '#register')
+                return _redirect_register_with_email(
+                    'Username must be 3-24 characters using only letters, numbers, dots, underscores, or hyphens.'
+                )
             if _is_reserved_admin_username(provided_username):
-                flash('That username is reserved. Please choose another.', 'danger')
-                return redirect(url_for('login') + '#register')
+                return _redirect_register_with_email('That username is reserved. Please choose another.')
         try:
             if provided_username:
                 user_id = _create_email_account(provided_username, password, email, role)
@@ -8194,17 +8532,15 @@ def register():
                             break
         except (OSError, RuntimeError, smtplib.SMTPException, ValueError) as error:
             logger.error('Could not send email verification message: %s', type(error).__name__)
-            flash('We could not send the confirmation email. Please try again later.', 'danger')
-            return redirect(url_for('login') + '#register')
+            return _redirect_register_with_email('We could not send the confirmation email. Please try again later.')
         if not user_id:
-            flash(
+            return _redirect_register_with_email(
                 'That username or email is already in use. Please sign in or choose another.'
                 if provided_username
-                else 'An account with that email already exists. Please sign in instead.',
-                'danger',
+                else 'An account with that email already exists. Please sign in instead.'
             )
-            return redirect(url_for('login') + '#register')
 
+        session.pop('_register_email', None)
         return render_template('email_verification.html', state='sent', email=email)
     return redirect(url_for('login') + '#register')
 
@@ -8271,60 +8607,408 @@ def _create_email_verification_token(user_id, email):
     _send_email_verification_email(email, token)
 
 
-def _send_email_verification_email(email, token):
-    mail_server = os.environ.get('MAIL_SERVER')
-    mail_username = os.environ.get('MAIL_USERNAME')
-    mail_password = os.environ.get('MAIL_PASSWORD')
-    smtp_configured = all((mail_server, mail_username, mail_password))
-    if not smtp_configured and not os.path.exists('token.pickle'):
-        raise RuntimeError('Email delivery is not configured.')
-
-    public_url = os.environ.get('PUBLIC_APP_URL', '').strip() or 'https://app.jobsnap.me'
+def _get_public_base_url() -> str:
+    """Resolve and validate the public application URL used in email links."""
+    if (
+        has_request_context()
+        and not app.config.get('TESTING')
+        and os.environ.get('FLASK_ENV') != 'production'
+    ):
+        req_host = (request.host or '').split(':', 1)[0]
+        if _is_local_hostname(req_host):
+            return request.url_root.rstrip('/')
+    public_url = (os.environ.get('PUBLIC_APP_URL') or '').strip().strip('"').strip("'") or 'https://app.jobsnap.me'
     parsed_url = urlsplit(public_url)
     if not parsed_url.netloc or (
         os.environ.get('FLASK_ENV') == 'production' and parsed_url.scheme != 'https'
     ):
         raise RuntimeError('PUBLIC_APP_URL must be an absolute HTTPS URL in production.')
+    return public_url.rstrip('/')
 
-    verify_path = url_for('confirm_email', token=token).lstrip('/')
-    verify_link = urljoin(public_url.rstrip('/') + '/', verify_path)
+
+def _build_auth_email_html(
+    badge: str,
+    heading: str,
+    intro: str,
+    cta_label: str,
+    cta_link: str,
+    expiry_note: str,
+    footer_note: str,
+) -> str:
+    safe_link = html.escape(cta_link, quote=True)
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{html.escape(heading)}</title>
+</head>
+<body style="margin: 0; padding: 24px 12px; background-color: #f8fafc; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #0f172a; line-height: 1.6;">
+    <table role="presentation" align="center" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width: 560px; background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);">
+        <tr>
+            <td style="padding: 22px 30px; border-bottom: 1px solid #f1f5f9;">
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td style="font-size: 17px; font-weight: 700; letter-spacing: -0.02em; color: #0f172a;">AI JobSnap</td>
+                        <td align="right">
+                            <span style="display: inline-block; font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; color: #059669; background-color: #ecfdf5; border: 1px solid #a7f3d0; padding: 3px 10px; border-radius: 999px; text-transform: uppercase;">
+                                {html.escape(badge)}
+                            </span>
+                        </td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+        <tr>
+            <td style="padding: 30px;">
+                <h1 style="margin: 0 0 12px 0; font-size: 20px; font-weight: 700; color: #0f172a; letter-spacing: -0.01em;">
+                    {html.escape(heading)}
+                </h1>
+                <p style="margin: 0 0 22px 0; font-size: 14.5px; color: #475569;">
+                    {html.escape(intro)}
+                </p>
+                <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin: 0 0 22px 0;">
+                    <tr>
+                        <td align="center" bgcolor="#0f172a" style="border-radius: 8px;">
+                            <a href="{safe_link}" target="_blank" rel="noopener noreferrer" style="display: inline-block; padding: 13px 26px; font-size: 14px; font-weight: 600; color: #ffffff; text-decoration: none; border-radius: 8px;">
+                                {html.escape(cta_label)}
+                            </a>
+                        </td>
+                    </tr>
+                </table>
+                <p style="margin: 0 0 8px 0; font-size: 12.5px; color: #64748b;">
+                    If the button doesn&#39;t work, copy and paste this link into your browser:
+                </p>
+                <p style="margin: 0 0 22px 0; font-size: 12px; line-height: 1.5; word-break: break-all;">
+                    <a href="{safe_link}" style="color: #0284c7; text-decoration: underline;">{safe_link}</a>
+                </p>
+                <div style="border-top: 1px solid #f1f5f9; padding-top: 16px;">
+                    <p style="margin: 0 0 8px 0; font-size: 12.5px; color: #64748b;">{html.escape(expiry_note)}</p>
+                    <p style="margin: 0; font-size: 12.5px; color: #64748b;">{html.escape(footer_note)}</p>
+                </div>
+            </td>
+        </tr>
+    </table>
+</body>
+</html>"""
+
+
+def _send_transactional_email(
+    to_email: str,
+    subject: str,
+    plain_body: str,
+    html_body: str,
+    reply_to: Optional[str] = None,
+) -> str:
+    """Send a transactional email via Resend, SendGrid, Brevo, SMTP, or Gmail OAuth fallback."""
+    resend_key = _clean_env_value(os.environ.get('RESEND_API_KEY'))
+    sendgrid_key = _clean_env_value(os.environ.get('SENDGRID_API_KEY'))
+    brevo_key = _clean_env_value(os.environ.get('BREVO_API_KEY'))
+    mail_server = _clean_env_value(os.environ.get('MAIL_SERVER'))
+    mail_username = _clean_env_value(os.environ.get('MAIL_USERNAME'))
+    mail_password = _clean_env_value(os.environ.get('MAIL_PASSWORD'))
+    mail_from = _clean_env_value(os.environ.get('MAIL_FROM')) or mail_username or 'AI JobSnap <noreply@jobsnap.me>'
+
+    # 1. Resend API (preferred)
+    if resend_key:
+        payload: Dict[str, Any] = {
+            'from': mail_from,
+            'to': [to_email],
+            'subject': subject,
+            'text': plain_body,
+            'html': html_body,
+        }
+        if reply_to:
+            payload['reply_to'] = reply_to
+        resp = requests.post(
+            'https://api.resend.com/emails',
+            headers={
+                'Authorization': f'Bearer {resend_key}',
+                'Content-Type': 'application/json',
+            },
+            json=payload,
+            timeout=15,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f'Resend email delivery failed ({resp.status_code}): {resp.text[:240]}')
+        return 'resend'
+
+    # 2. SendGrid API
+    if sendgrid_key:
+        from_email = mail_from
+        from_name = 'AI JobSnap'
+        if '<' in mail_from and '>' in mail_from:
+            from_name = mail_from.split('<', 1)[0].strip().strip('"') or 'AI JobSnap'
+            from_email = mail_from.split('<', 1)[1].split('>', 1)[0].strip()
+        sg_payload: Dict[str, Any] = {
+            'personalizations': [{'to': [{'email': to_email}]}],
+            'from': {'email': from_email, 'name': from_name},
+            'subject': subject,
+            'content': [
+                {'type': 'text/plain', 'value': plain_body},
+                {'type': 'text/html', 'value': html_body},
+            ],
+        }
+        if reply_to:
+            sg_payload['reply_to'] = {'email': reply_to}
+        resp = requests.post(
+            'https://api.sendgrid.com/v3/mail/send',
+            headers={
+                'Authorization': f'Bearer {sendgrid_key}',
+                'Content-Type': 'application/json',
+            },
+            json=sg_payload,
+            timeout=15,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f'SendGrid email delivery failed ({resp.status_code}): {resp.text[:240]}')
+        return 'sendgrid'
+
+    # 3. Brevo API
+    if brevo_key:
+        from_email = mail_from
+        from_name = 'AI JobSnap'
+        if '<' in mail_from and '>' in mail_from:
+            from_name = mail_from.split('<', 1)[0].strip().strip('"') or 'AI JobSnap'
+            from_email = mail_from.split('<', 1)[1].split('>', 1)[0].strip()
+        brevo_payload: Dict[str, Any] = {
+            'sender': {'email': from_email, 'name': from_name},
+            'to': [{'email': to_email}],
+            'subject': subject,
+            'textContent': plain_body,
+            'htmlContent': html_body,
+        }
+        if reply_to:
+            brevo_payload['replyTo'] = {'email': reply_to}
+        resp = requests.post(
+            'https://api.brevo.com/v3/smtp/email',
+            headers={
+                'api-key': brevo_key,
+                'Content-Type': 'application/json',
+            },
+            json=brevo_payload,
+            timeout=15,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f'Brevo email delivery failed ({resp.status_code}): {resp.text[:240]}')
+        return 'brevo'
+
+    # 4. SMTP
     message = MIMEMultipart('alternative')
-    message['Subject'] = 'Confirm your AI JobSnap email'
-    message['To'] = email
-    mail_from = os.environ.get('MAIL_FROM') or mail_username
+    message['Subject'] = subject
+    message['To'] = to_email
     if mail_from:
         message['From'] = mail_from
-    message.attach(MIMEText(
+    if reply_to:
+        message['Reply-To'] = reply_to
+    message.attach(MIMEText(plain_body, 'plain', 'utf-8'))
+    message.attach(MIMEText(html_body, 'html', 'utf-8'))
+
+    if all((mail_server, mail_username, mail_password)):
+        port = int(os.environ.get('MAIL_PORT', '587'))
+        if port == 465:
+            with smtplib.SMTP_SSL(mail_server, port, timeout=15, context=ssl.create_default_context()) as server:
+                server.login(mail_username, mail_password)
+                server.send_message(message)
+        else:
+            with smtplib.SMTP(mail_server, port, timeout=15) as server:
+                server.ehlo()
+                server.starttls(context=ssl.create_default_context())
+                server.ehlo()
+                server.login(mail_username, mail_password)
+                server.send_message(message)
+        return 'smtp'
+
+    # 5. Local Gmail OAuth fallback (only when no transactional provider or SMTP is configured)
+    if _send_mime_via_gmail_token(message):
+        return 'gmail_oauth'
+
+    raise RuntimeError(
+        'Email delivery is not configured. Set RESEND_API_KEY (or SENDGRID_API_KEY / BREVO_API_KEY / MAIL_SERVER).'
+    )
+
+
+def _send_email_verification_email(email, token):
+    public_url = _get_public_base_url()
+    verify_path = url_for('confirm_email', token=token).lstrip('/')
+    verify_link = urljoin(public_url + '/', verify_path)
+    plain_body = (
         'Confirm your email address by opening this one-time link (expires in 24 hours):\n\n'
-        f'{verify_link}\n',
-        'plain',
-        'utf-8',
-    ))
-    message.attach(MIMEText(
-        f'<p>Confirm your email address to activate your AI JobSnap account.</p>'
-        f'<p><a href="{verify_link}">Confirm email</a></p>'
-        f'<p>This one-time link expires in 24 hours.</p>',
-        'html',
-        'utf-8',
-    ))
+        f'{verify_link}\n\n'
+        'If you did not create an AI JobSnap account, you can safely ignore this email.\n'
+    )
+    html_body = _build_auth_email_html(
+        badge='Email Verification',
+        heading='Confirm your email address',
+        intro='Click the button below to verify your email address and activate your AI JobSnap account.',
+        cta_label='Confirm Email Address',
+        cta_link=verify_link,
+        expiry_note='This one-time link expires in 24 hours.',
+        footer_note='If you did not create an AI JobSnap account, you can safely ignore this email.',
+    )
+    _send_transactional_email(
+        to_email=email,
+        subject='Confirm your AI JobSnap email',
+        plain_body=plain_body,
+        html_body=html_body,
+    )
 
-    if not smtp_configured:
-        if _send_mime_via_gmail_token(message):
-            return
-        raise RuntimeError('Email delivery is not configured.')
 
-    port = int(os.environ.get('MAIL_PORT', '587'))
-    if port == 465:
-        with smtplib.SMTP_SSL(mail_server, port, timeout=15, context=ssl.create_default_context()) as server:
-            server.login(mail_username, mail_password)
-            server.send_message(message)
-    else:
-        with smtplib.SMTP(mail_server, port, timeout=15) as server:
-            server.ehlo()
-            server.starttls(context=ssl.create_default_context())
-            server.ehlo()
-            server.login(mail_username, mail_password)
-            server.send_message(message)
+def _send_password_reset_email(email, token):
+    public_url = _get_public_base_url()
+    reset_path = url_for('reset_password', token=token).lstrip('/')
+    reset_link = urljoin(public_url + '/', reset_path)
+    plain_body = (
+        'We received a request to reset your AI JobSnap password.\n\n'
+        'Open this one-time link to choose a new password (expires in 1 hour):\n'
+        f'{reset_link}\n\n'
+        'If you did not request a password reset, you can safely ignore this email.\n'
+    )
+    html_body = _build_auth_email_html(
+        badge='Password Reset',
+        heading='Reset your AI JobSnap password',
+        intro='Click the button below to set a new password for your account.',
+        cta_label='Reset Password',
+        cta_link=reset_link,
+        expiry_note='This one-time link expires in 1 hour.',
+        footer_note='If you did not request a password reset, no changes were made to your account.',
+    )
+    _send_transactional_email(
+        to_email=email,
+        subject='Reset your AI JobSnap password',
+        plain_body=plain_body,
+        html_body=html_body,
+    )
+
+
+def _create_password_reset_token(user_id, email):
+    database = JobDatabase()
+    conn = connect_database(database.db_path, timeout=10)
+    token = secrets.token_urlsafe(32)
+    now = datetime.datetime.utcnow()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+            UPDATE password_reset_tokens SET used_at = ?
+            WHERE user_id = ? AND used_at IS NULL
+        """, (now.isoformat(), user_id))
+        cursor.execute("""
+            INSERT INTO password_reset_tokens (user_id, token_hash, expires_at, created_at)
+            VALUES (?, ?, ?, ?)
+        """, (
+            user_id,
+            hashlib.sha256(token.encode('utf-8')).hexdigest(),
+            (now + datetime.timedelta(hours=1)).isoformat(),
+            now.isoformat(),
+        ))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    _send_password_reset_email(email, token)
+    return token
+
+
+@app.route('/resend-verification', methods=['POST'])
+def resend_verification():
+    email = (request.form.get('email') or '').strip().lower()
+    if not email or not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', email):
+        flash('Enter a valid email address to resend the confirmation link.', 'danger')
+        return redirect(url_for('login'))
+    if not _check_rate_limit('resend_verification', f"{_client_ip()}:{email}", 5, 600):
+        flash('Please wait a few minutes before requesting another confirmation email.', 'danger')
+        return render_template('email_verification.html', state='sent', email=email), 429
+
+    db_user = User.get_by_email(email)
+    if db_user and db_user.account_status == 'pending':
+        try:
+            _create_email_verification_token(db_user.id, db_user.email)
+        except (OSError, RuntimeError, smtplib.SMTPException, ValueError) as error:
+            logger.error('Could not resend verification email: %s', type(error).__name__)
+            return render_template('email_verification.html', state='delivery_failed', email=email)
+    flash('If an unverified account exists for that email, a fresh confirmation link has been sent.', 'info')
+    return render_template('email_verification.html', state='sent', email=email)
+
+
+@app.route('/forgot-password', methods=['GET', 'POST'])
+def forgot_password():
+    if current_user.is_authenticated:
+        return _auth_redirect_for_user(current_user)
+    if request.method == 'POST':
+        email = (request.form.get('email') or '').strip().lower()
+        if not email or not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', email):
+            flash('Enter a valid email address.', 'danger')
+            return render_template('forgot_password.html', state='form', email=email)
+        if not _check_rate_limit('forgot_password', f"{_client_ip()}:{email}", 5, 600):
+            flash('Too many reset requests. Please wait a few minutes and try again.', 'danger')
+            return render_template('forgot_password.html', state='form', email=email), 429
+
+        db_user = User.get_by_email(email)
+        if db_user and db_user.email:
+            try:
+                _create_password_reset_token(db_user.id, db_user.email)
+            except (OSError, RuntimeError, smtplib.SMTPException, ValueError) as error:
+                logger.error('Could not send password reset email: %s', type(error).__name__)
+                return render_template('forgot_password.html', state='delivery_failed', email=email)
+        return render_template('forgot_password.html', state='sent', email=email)
+    return render_template('forgot_password.html', state='form', email='')
+
+
+@app.route('/reset-password/<token>', methods=['GET', 'POST'])
+def reset_password(token):
+    if current_user.is_authenticated:
+        return _auth_redirect_for_user(current_user)
+    if not _check_rate_limit('reset_password', _client_ip(), 20, 600):
+        return render_template('reset_password.html', state='invalid'), 429
+
+    token_hash = hashlib.sha256(token.encode('utf-8')).hexdigest()
+    now_iso = datetime.datetime.utcnow().isoformat()
+    conn = connect_database(JobDatabase().db_path, timeout=10)
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT t.id, t.user_id, u.email
+            FROM password_reset_tokens t
+            JOIN users u ON u.id = t.user_id
+            WHERE t.token_hash = ? AND t.used_at IS NULL AND t.expires_at > ?
+        """, (token_hash, now_iso))
+        record = cursor.fetchone()
+        if not record:
+            return render_template('reset_password.html', state='invalid')
+
+        if request.method == 'POST':
+            password = request.form.get('password', '')
+            confirm_password = request.form.get('confirm_password', '')
+            pw_error = _validate_signup_password(password)
+            if pw_error:
+                flash(pw_error, 'danger')
+                return render_template('reset_password.html', state='form', email=record[2])
+            if password != confirm_password:
+                flash('The passwords do not match.', 'danger')
+                return render_template('reset_password.html', state='form', email=record[2])
+
+            cursor.execute("""
+                UPDATE password_reset_tokens SET used_at = ?
+                WHERE id = ? AND used_at IS NULL AND expires_at > ?
+            """, (now_iso, record[0], now_iso))
+            if cursor.rowcount != 1:
+                conn.rollback()
+                return render_template('reset_password.html', state='invalid')
+
+            cursor.execute("""
+                UPDATE users
+                SET password_hash = ?, account_status = 'active', session_token = ?
+                WHERE id = ?
+            """, (generate_password_hash(password), secrets.token_hex(24), record[1]))
+            conn.commit()
+            flash('Your password has been reset. You can now sign in.', 'success')
+            return redirect(url_for('login'))
+
+        return render_template('reset_password.html', state='form', email=record[2])
+    finally:
+        conn.close()
 
 
 @app.route('/confirm-email/<token>')
@@ -8501,6 +9185,8 @@ def _auth_redirect_for_user(user):
     if not getattr(user, 'onboarding_completed', True):
         return redirect(url_for('onboarding'))
     if user.role == 'recruiter':
+        if not JobDatabase().is_company_verified(user.id):
+            return redirect(url_for('onboarding'))
         return redirect(url_for('recruiter_dashboard'))
     return redirect(url_for('dashboard'))
 
@@ -8922,6 +9608,227 @@ def admin_login():
     return redirect(url_for('login', admin='1'))
 
 
+def _get_webauthn_rp() -> Tuple[str, str, str]:
+    """Return (rp_id, rp_name, expected_origin) for WebAuthn passkey operations."""
+    origin = request.url_root.rstrip('/')
+    parsed = urlsplit(origin)
+    rp_id = (parsed.hostname or 'localhost').strip().lower()
+    return rp_id, 'AI JobSnap Admin', origin
+
+
+@app.route('/admin/security', methods=['GET'])
+@login_required
+@require_admin
+def admin_security():
+    """Admin biometric passkey management page."""
+    db = JobDatabase()
+    passkeys = db.list_admin_passkeys(current_user.id)
+    rp_id, _, origin = _get_webauthn_rp()
+    is_ip_host = bool(re.fullmatch(r'\d{1,3}(?:\.\d{1,3}){3}', rp_id))
+    return render_template(
+        'admin_security.html',
+        passkeys=passkeys,
+        csrf_token=_admin_csrf_token(),
+        rp_id=rp_id,
+        origin=origin,
+        is_ip_host=is_ip_host,
+    )
+
+
+@app.route('/api/admin/passkeys/register/options', methods=['POST'])
+@login_required
+@require_admin
+def api_admin_passkey_register_options():
+    import webauthn
+    from webauthn.helpers import options_to_json, base64url_to_bytes, bytes_to_base64url
+    from webauthn.helpers.structs import (
+        AuthenticatorSelectionCriteria,
+        AuthenticatorAttachment,
+        PublicKeyCredentialDescriptor,
+        ResidentKeyRequirement,
+        UserVerificationRequirement,
+    )
+
+    rp_id, rp_name, _ = _get_webauthn_rp()
+    if re.fullmatch(r'\d{1,3}(?:\.\d{1,3}){3}', rp_id):
+        return jsonify({
+            'success': False,
+            'error': 'Biometric Passkeys require a hostname like http://localhost:5000 (not 127.0.0.1). Open localhost:5000 and try again.',
+        }), 400
+
+    db = JobDatabase()
+    existing = db.list_admin_passkeys(current_user.id)
+    exclude = [
+        PublicKeyCredentialDescriptor(id=base64url_to_bytes(pk['credential_id']))
+        for pk in existing
+    ]
+
+    options = webauthn.generate_registration_options(
+        rp_id=rp_id,
+        rp_name=rp_name,
+        user_id=str(current_user.id).encode('utf-8'),
+        user_name=current_user.username,
+        user_display_name=f"{current_user.username} (Admin)",
+        exclude_credentials=exclude,
+        authenticator_selection=AuthenticatorSelectionCriteria(
+            authenticator_attachment=AuthenticatorAttachment.PLATFORM,
+            resident_key=ResidentKeyRequirement.PREFERRED,
+            user_verification=UserVerificationRequirement.REQUIRED,
+        ),
+    )
+    session['webauthn_reg_challenge'] = bytes_to_base64url(options.challenge)
+    return jsonify({'success': True, 'options': json.loads(options_to_json(options))})
+
+
+@app.route('/api/admin/passkeys/register/verify', methods=['POST'])
+@login_required
+@require_admin
+def api_admin_passkey_register_verify():
+    import webauthn
+    from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
+
+    challenge_b64 = session.pop('webauthn_reg_challenge', None)
+    if not challenge_b64:
+        return jsonify({'success': False, 'error': 'Registration session expired. Please try again.'}), 400
+
+    payload = request.get_json(silent=True) or {}
+    credential = payload.get('credential')
+    device_name = str(payload.get('device_name') or 'Biometric Device').strip()[:80]
+    if not credential:
+        return jsonify({'success': False, 'error': 'Missing passkey credential response.'}), 400
+
+    rp_id, _, origin = _get_webauthn_rp()
+    try:
+        verified = webauthn.verify_registration_response(
+            credential=credential,
+            expected_challenge=base64url_to_bytes(challenge_b64),
+            expected_rp_id=rp_id,
+            expected_origin=origin,
+            require_user_verification=True,
+        )
+    except Exception as reg_err:
+        logger.warning(f"Admin passkey registration failed for user {current_user.id}: {reg_err}")
+        return jsonify({'success': False, 'error': f'Biometric verification failed: {reg_err}'}), 400
+
+    cred_id_b64 = bytes_to_base64url(verified.credential_id)
+    pub_key_b64 = bytes_to_base64url(verified.credential_public_key)
+    db = JobDatabase()
+    pk_id = db.add_admin_passkey(
+        user_id=current_user.id,
+        credential_id=cred_id_b64,
+        public_key=pub_key_b64,
+        sign_count=verified.sign_count,
+        device_name=device_name,
+    )
+    if not pk_id:
+        return jsonify({'success': False, 'error': 'Could not save passkey (already registered?).'}), 409
+
+    return jsonify({
+        'success': True,
+        'message': f'Biometric passkey "{device_name}" registered! Admin login is now biometric-only for your account.',
+    })
+
+
+@app.route('/admin/security/passkeys/<int:passkey_id>/delete', methods=['POST'])
+@login_required
+@require_admin
+def admin_delete_passkey(passkey_id):
+    _check_admin_csrf()
+    if JobDatabase().delete_admin_passkey(passkey_id, current_user.id):
+        flash('Biometric passkey removed.', 'info')
+    else:
+        flash('Passkey not found.', 'danger')
+    return redirect(url_for('admin_security'))
+
+
+@app.route('/api/admin/passkeys/login/options', methods=['POST'])
+def api_admin_passkey_login_options():
+    if not _check_rate_limit('admin_passkey_opts', _client_ip(), 20, 300):
+        return jsonify({'success': False, 'error': 'Too many attempts. Please wait a few minutes.'}), 429
+
+    import webauthn
+    from webauthn.helpers import options_to_json, base64url_to_bytes, bytes_to_base64url
+    from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
+
+    rp_id, _, _ = _get_webauthn_rp()
+    if re.fullmatch(r'\d{1,3}(?:\.\d{1,3}){3}', rp_id):
+        return jsonify({
+            'success': False,
+            'error': 'Open http://localhost:5000/admin/login (not 127.0.0.1) to use Biometric Passkey sign-in.',
+        }), 400
+
+    db = JobDatabase()
+    all_passkeys = db.list_admin_passkeys()
+    if not all_passkeys:
+        return jsonify({
+            'success': False,
+            'error': 'No admin biometric passkeys registered yet. Sign in with password once and register your device under Admin Security.',
+        }), 404
+
+    allow = [
+        PublicKeyCredentialDescriptor(id=base64url_to_bytes(pk['credential_id']))
+        for pk in all_passkeys
+    ]
+    options = webauthn.generate_authentication_options(
+        rp_id=rp_id,
+        allow_credentials=allow,
+        user_verification=UserVerificationRequirement.REQUIRED,
+    )
+    session['webauthn_auth_challenge'] = bytes_to_base64url(options.challenge)
+    return jsonify({'success': True, 'options': json.loads(options_to_json(options))})
+
+
+@app.route('/api/admin/passkeys/login/verify', methods=['POST'])
+def api_admin_passkey_login_verify():
+    if not _check_rate_limit('admin_passkey_verify', _client_ip(), 15, 300):
+        return jsonify({'success': False, 'error': 'Too many attempts. Please wait a few minutes.'}), 429
+
+    import webauthn
+    from webauthn.helpers import base64url_to_bytes
+
+    challenge_b64 = session.pop('webauthn_auth_challenge', None)
+    if not challenge_b64:
+        return jsonify({'success': False, 'error': 'Biometric login challenge expired. Please try again.'}), 400
+
+    payload = request.get_json(silent=True) or {}
+    credential = payload.get('credential')
+    if not isinstance(credential, dict) or not credential.get('id'):
+        return jsonify({'success': False, 'error': 'Invalid passkey response.'}), 400
+
+    db = JobDatabase()
+    stored = db.get_admin_passkey_by_credential_id(credential['id'])
+    if not stored:
+        return jsonify({'success': False, 'error': 'Unrecognized biometric passkey.'}), 401
+
+    db_user = User.get(stored['user_id'])
+    if not db_user or not db_user.is_admin or db_user.account_status != 'active':
+        return jsonify({'success': False, 'error': 'This account is not authorized for administrator access.'}), 403
+
+    rp_id, _, origin = _get_webauthn_rp()
+    try:
+        verified = webauthn.verify_authentication_response(
+            credential=credential,
+            expected_challenge=base64url_to_bytes(challenge_b64),
+            expected_rp_id=rp_id,
+            expected_origin=origin,
+            credential_public_key=base64url_to_bytes(stored['public_key']),
+            credential_current_sign_count=int(stored.get('sign_count') or 0),
+            require_user_verification=True,
+        )
+    except Exception as auth_err:
+        logger.warning(f"Admin passkey auth failed for user {db_user.id}: {auth_err}")
+        return jsonify({'success': False, 'error': 'Biometric verification failed. Please try again.'}), 401
+
+    db.update_admin_passkey_sign_count(stored['credential_id'], verified.new_sign_count)
+    session.clear()
+    login_user(db_user, remember=False)
+    flash('Signed in to Admin with Biometric Passkey!', 'success')
+    return jsonify({
+        'success': True,
+        'redirect_url': url_for('admin_company_verifications'),
+    })
+
+
 @app.route('/login', methods=['GET', 'POST'])
 def login():
     admin_login_mode = (
@@ -9005,6 +9912,13 @@ def login():
                         email=db_user.email,
                     )
             elif db_user.account_status == 'active':
+                if db_user.is_admin and JobDatabase().list_admin_passkeys(db_user.id):
+                    flash(
+                        'Administrator sign-in is locked to Biometric Passkey only. '
+                        'Use "Sign in with Biometric Passkey" on the admin login page.',
+                        'warning',
+                    )
+                    return redirect(url_for('login', admin='1'))
                 session.clear()
                 login_user(db_user, remember=bool(request.form.get('remember')))
                 if admin_login_mode and not db_user.is_admin:
@@ -9013,45 +9927,62 @@ def login():
                     return redirect(url_for('login', admin='1'))
                 flash('Logged in successfully!', 'success')
                 if admin_login_mode:
-                    return redirect(url_for('admin_pro_invites'))
+                    return redirect(url_for('admin_company_verifications'))
                 return _auth_redirect_for_user(db_user)
             flash('This account is not active. Please contact support.', 'danger')
         else:
             flash('Login Unsuccessful. Please check username and password', 'danger')
+    register_email = session.pop('_register_email', '')
+    admin_has_passkeys = bool(JobDatabase().list_admin_passkeys()) if admin_login_mode else False
     return render_template(
         'login.html',
         now=datetime.datetime.now(),
         admin_login=admin_login_mode,
+        admin_has_passkeys=admin_has_passkeys,
+        register_email=register_email,
     )
 
 @app.route('/logout')
 @login_required
 def logout():
-    logout_user()
     session.clear()
+    logout_user()
     flash('You have been logged out.', 'info')
-    return redirect(url_for('login'))
+    resp = make_response(redirect(url_for('login')))
+    resp.delete_cookie(app.config.get('REMEMBER_COOKIE_NAME', 'remember_token'))
+    return resp
 
 
 @app.route('/switch-account')
 @login_required
 def switch_account():
     """Sign out of the current account and jump straight to the account chooser."""
-    logout_user()
     session.clear()
+    logout_user()
     client_id, client_secret = _get_google_oauth_credentials()
     if request.args.get('to') != 'login' and client_id and client_secret:
-        return redirect(url_for('google_auth_start', mode='login'))
-    return redirect(url_for('login'))
+        resp = make_response(redirect(url_for('google_auth_start', mode='login')))
+    else:
+        resp = make_response(redirect(url_for('login')))
+    resp.delete_cookie(app.config.get('REMEMBER_COOKIE_NAME', 'remember_token'))
+    return resp
 
 
 @app.route('/onboarding')
 @login_required
 def onboarding():
     """Render the 5-step first-time onboarding & workspace setup wizard."""
-    if getattr(current_user, 'onboarding_completed', False) and request.args.get('replay') != '1':
-        return _auth_redirect_for_user(current_user)
     db = JobDatabase()
+    recruiter_needs_verification = (
+        getattr(current_user, 'role', None) == 'recruiter'
+        and not db.is_company_verified(current_user.id)
+    )
+    if (
+        getattr(current_user, 'onboarding_completed', False)
+        and not recruiter_needs_verification
+        and request.args.get('replay') != '1'
+    ):
+        return _auth_redirect_for_user(current_user)
     user_details = db.get_user_details(current_user.id) or {}
     company = db.get_company_by_recruiter(current_user.id) or {}
     seed = (
@@ -9171,6 +10102,18 @@ def save_onboarding_role():
             return jsonify({'success': False, 'error': err_msg}), status_code
         current_user.username = _normalize_username_candidate(requested_username)
 
+    if role == 'recruiter' and not db.is_company_verified(current_user.id):
+        if not db.set_user_role_pending_onboarding(current_user.id, role):
+            return jsonify({'success': False, 'error': 'Failed to save role selection.'}), 500
+        current_user.role = role
+        current_user.onboarding_completed = False
+        return jsonify({
+            'success': True,
+            'role': role,
+            'username': current_user.username,
+            'requires_company_verification': True,
+        })
+
     if not db.complete_user_onboarding(current_user.id, role):
         return jsonify({'success': False, 'error': 'Failed to save role selection.'}), 500
 
@@ -9230,6 +10173,38 @@ def complete_onboarding():
         flash(err_msg, 'danger')
         return redirect(url_for('onboarding'))
 
+    if role == 'recruiter':
+        company_name = str(payload.get('company_name') or '').strip()
+        industry = str(payload.get('industry') or '').strip()
+        website = str(payload.get('website') or '').strip()
+        linkedin = str(payload.get('linkedin') or '').strip()
+        if company_name:
+            existing_company = db.get_company_by_recruiter(current_user.id) or {}
+            company_data = sanitize_company_data({
+                **existing_company,
+                'company_name': company_name,
+                'industry': industry or existing_company.get('industry') or 'Technology',
+                'website': website or existing_company.get('website') or '',
+                'linkedin': linkedin or existing_company.get('linkedin') or '',
+            })
+            db.save_company(current_user.id, company_data)
+
+        company_rec = db.get_company_by_recruiter(current_user.id)
+        if not company_rec or (company_rec.get('verification_status') or 'unverified') != 'verified':
+            db.set_user_role_pending_onboarding(current_user.id, 'recruiter')
+            current_user.role = 'recruiter'
+            current_user.onboarding_completed = False
+            status = (company_rec.get('verification_status') or 'unverified') if company_rec else 'unverified'
+            err_msg = (
+                'Your company verification is currently under admin review. Dashboard access unlocks once approved.'
+                if status == 'pending_review'
+                else 'Please verify your company (via Work Email OTP or Business Document) before accessing the Recruiter Dashboard.'
+            )
+            if is_ajax:
+                return jsonify({'success': False, 'error': err_msg, 'verification_status': status}), 403
+            flash(err_msg, 'warning')
+            return redirect(url_for('onboarding'))
+
     if not db.complete_user_onboarding(current_user.id, role):
         if is_ajax:
             return jsonify({'success': False, 'error': 'Failed to save onboarding state.'}), 500
@@ -9279,19 +10254,6 @@ def complete_onboarding():
                 experience='all',
                 job_type='Full-time',
             )
-    elif role == 'recruiter':
-        company_name = str(payload.get('company_name') or '').strip()
-        industry = str(payload.get('industry') or '').strip()
-        website = str(payload.get('website') or '').strip()
-        if company_name:
-            existing_company = db.get_company_by_recruiter(current_user.id) or {}
-            company_data = sanitize_company_data({
-                **existing_company,
-                'company_name': company_name,
-                'industry': industry or existing_company.get('industry') or 'Technology',
-                'website': website or existing_company.get('website') or '',
-            })
-            db.save_company(current_user.id, company_data)
 
     session['show_spotlight_tour'] = True
     target_url = url_for('recruiter_dashboard', tour=1) if role == 'recruiter' else url_for('dashboard', tour=1)
@@ -9923,14 +10885,219 @@ def open_browser_session():
         return jsonify({'status': 'error', 'message': f'Failed to open browser: {e}'}), 500
 
 
+def _split_full_name(full_name: str) -> Tuple[str, str]:
+    """Split a full name into (first_name, last_name)."""
+    parts = [p for p in (full_name or '').strip().split() if p]
+    if not parts:
+        return '', ''
+    if len(parts) == 1:
+        return parts[0], ''
+    return parts[0], ' '.join(parts[1:])
+
+
+def _build_assisted_profile(user, user_details: Dict[str, Any]) -> Dict[str, Any]:
+    """Collect normalized candidate fields and active resume info for Assisted Apply."""
+    full_name = (
+        (user_details.get('full_name') or '').strip()
+        or _extract_display_name(None, getattr(user, 'email', '') or '')
+        or (getattr(user, 'username', '') or '').strip()
+    )
+    first_name, last_name = _split_full_name(full_name)
+    email = (user_details.get('email') or getattr(user, 'email', '') or '').strip()
+    phone = (user_details.get('phone') or '').strip()
+    location = (user_details.get('address') or '').strip()
+    linkedin_url = (user_details.get('linkedin_url') or '').strip()
+    github_url = (user_details.get('github_url') or '').strip()
+    portfolio_url = (user_details.get('portfolio_url') or '').strip()
+    auth_raw = (user_details.get('authorized_to_work') or 'no').strip().lower()
+    reloc_raw = (user_details.get('willing_to_relocate') or 'no').strip().lower()
+
+    skills: List[str] = []
+    experience_summary = ''
+    raw_parsed = user_details.get('resume_parsed_data')
+    if raw_parsed:
+        try:
+            parsed = json.loads(raw_parsed) if isinstance(raw_parsed, str) else raw_parsed
+            if isinstance(parsed, dict):
+                skills = [str(s).strip() for s in (parsed.get('skills') or []) if str(s).strip()]
+                work_exp = parsed.get('work_experience') or []
+                if isinstance(work_exp, list) and work_exp:
+                    top_exp = work_exp[0] if isinstance(work_exp[0], dict) else {}
+                    exp_role = (top_exp.get('title') or top_exp.get('role') or '').strip()
+                    exp_company = (top_exp.get('company') or '').strip()
+                    if exp_role:
+                        experience_summary = exp_role + (f" at {exp_company}" if exp_company else '')
+        except Exception:
+            pass
+
+    resume_path = (user_details.get('resume_path') or '').strip()
+    resume_filename = ''
+    resume_url = ''
+    if resume_path and os.path.isfile(resume_path):
+        resume_filename = os.path.basename(resume_path)
+        resume_url = url_for('serve_user_uploads', user_id=user.id, filename=resume_filename)
+
+    return {
+        'full_name': full_name,
+        'first_name': first_name,
+        'last_name': last_name,
+        'email': email,
+        'phone': phone,
+        'location': location,
+        'linkedin_url': linkedin_url,
+        'github_url': github_url,
+        'portfolio_url': portfolio_url,
+        'authorized_to_work': 'Yes' if auth_raw == 'yes' else 'No (Require Sponsorship)',
+        'sponsorship_needed': 'No' if auth_raw == 'yes' else 'Yes',
+        'willing_to_relocate': 'Yes' if reloc_raw == 'yes' else 'No',
+        'skills': skills[:12],
+        'experience_summary': experience_summary,
+        'resume_filename': resume_filename,
+        'resume_url': resume_url,
+    }
+
+
+def _generate_assisted_pitch(job: Dict[str, Any], profile: Dict[str, Any],
+                             user_details: Dict[str, Any], use_ai: bool = True) -> str:
+    """Create a tailored cover letter / pitch for the target role, with instant deterministic fallback."""
+    title = (job.get('title') or 'this role').strip()
+    company = (job.get('company') or 'your team').strip()
+    matched = [s.title() for s in (job.get('matched_skills') or []) if s][:4]
+    skills_list = matched or [s.title() for s in profile.get('skills', [])[:4]]
+    skills_phrase = ', '.join(skills_list) if skills_list else 'modern software engineering and cross-functional delivery'
+    full_name = profile.get('full_name') or 'Candidate'
+    exp_summary = profile.get('experience_summary') or ''
+
+    has_llm_key = bool(os.getenv('GEMINI_API_KEY') or os.getenv('GOOGLE_API_KEY') or os.getenv('CEREBRAS_API_KEY'))
+    if use_ai and has_llm_key:
+        system_prompt = (
+            "You write concise, high-signal job application notes tailored to a specific role and candidate. "
+            "Never invent experience or credentials not given. Return strict JSON: {\"cover_letter\": \"...\"}."
+        )
+        user_prompt = (
+            f"Candidate: {full_name}\n"
+            f"Recent Experience: {exp_summary or 'Software & product delivery'}\n"
+            f"Matched Skills: {skills_phrase}\n"
+            f"Target Role: {title}\n"
+            f"Target Company: {company}\n"
+            f"Role Snippet: {(job.get('description') or '')[:900]}\n"
+            "Write a 2-3 short paragraph tailored application pitch (under 160 words) ready to paste into an ATS form."
+        )
+        try:
+            executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+            future = executor.submit(safe_ai_request, system_prompt, user_prompt, retries=0, timeout=4.5)
+            try:
+                ai_res = future.result(timeout=5.0)
+            finally:
+                executor.shutdown(wait=False, cancel_futures=True)
+            if isinstance(ai_res, dict) and str(ai_res.get('cover_letter') or '').strip():
+                return str(ai_res['cover_letter']).strip()
+        except Exception as err:
+            logger.info(f"Assisted Apply AI pitch fallback used for job {job.get('id')}: {err}")
+
+    custom_tpl = (user_details.get('cover_letter_template') or '').strip()
+    if custom_tpl and len(custom_tpl) > 40:
+        return custom_tpl
+
+    exp_clause = f"Building on my experience as {exp_summary}, I bring" if exp_summary else "I bring"
+    contact_parts = [p for p in (profile.get('email'), profile.get('phone'), profile.get('linkedin_url')) if p]
+    contact_line = ' | '.join(contact_parts)
+    return (
+        f"Dear {company} Hiring Team,\n\n"
+        f"I am excited to apply for the {title} position at {company}. {exp_clause} hands-on strengths in "
+        f"{skills_phrase} and a focus on shipping reliable, measurable results.\n\n"
+        f"My background aligns closely with the core requirements of this role, and I would welcome the chance to "
+        f"contribute quickly to {company}'s team. Thank you for reviewing my application.\n\n"
+        f"Sincerely,\n{full_name}" + (f"\n{contact_line}" if contact_line else "")
+    )
+
+
+def _build_assisted_screening_answers(job: Dict[str, Any], profile: Dict[str, Any], pitch: str) -> List[Dict[str, str]]:
+    """Build quick-copy ATS screening answers customized for this job."""
+    title = (job.get('title') or 'this role').strip()
+    company = (job.get('company') or 'your company').strip()
+    matched = [s.title() for s in (job.get('matched_skills') or []) if s][:5]
+    skills_text = ', '.join(matched or profile.get('skills', [])[:5]) or 'Relevant profile skills'
+    first_para = pitch.split('\n\n')[1] if '\n\n' in pitch else pitch
+
+    return [
+        {
+            'label': f'Why {company} / This Role?',
+            'answer': first_para.strip(),
+        },
+        {
+            'label': f'Core Skills for {title}',
+            'answer': skills_text,
+        },
+        {
+            'label': 'Legally Authorized to Work?',
+            'answer': profile.get('authorized_to_work', 'No (Require Sponsorship)'),
+        },
+        {
+            'label': 'Require Visa Sponsorship?',
+            'answer': profile.get('sponsorship_needed', 'Yes'),
+        },
+        {
+            'label': 'Willing to Relocate?',
+            'answer': profile.get('willing_to_relocate', 'No'),
+        },
+    ]
+
+
+def _build_autofill_bookmarklet(profile: Dict[str, Any], pitch: str) -> str:
+    """Return a self-contained javascript: bookmarklet that fills ATS forms in the active tab."""
+    payload = json.dumps({
+        'firstName': profile.get('first_name', ''),
+        'lastName': profile.get('last_name', ''),
+        'fullName': profile.get('full_name', ''),
+        'email': profile.get('email', ''),
+        'phone': profile.get('phone', ''),
+        'location': profile.get('location', ''),
+        'linkedin': profile.get('linkedin_url', ''),
+        'github': profile.get('github_url', ''),
+        'portfolio': profile.get('portfolio_url', ''),
+        'coverLetter': pitch,
+    }, separators=(',', ':'))
+
+    js = (
+        f"javascript:(function(){{var d={payload};var n=0;"
+        "function sv(el,v){if(!v||el.value===v)return false;"
+        "var p=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;"
+        "var s=Object.getOwnPropertyDescriptor(p,'value');"
+        "if(s&&s.set)s.set.call(el,v);else el.value=v;"
+        "el.dispatchEvent(new Event('input',{bubbles:true}));"
+        "el.dispatchEvent(new Event('change',{bubbles:true}));return true;}"
+        "function meta(el){var l='';if(el.id){var lb=document.querySelector('label[for=\"'+CSS.escape(el.id)+'\"]');if(lb)l=lb.innerText||'';}"
+        "return (l+' '+(el.name||'')+' '+(el.id||'')+' '+(el.placeholder||'')+' '+(el.getAttribute('aria-label')||'')+' '+(el.getAttribute('data-automation-id')||'')).toLowerCase();}"
+        "function fillDoc(doc){doc.querySelectorAll('input:not([type=hidden]):not([type=file]):not([type=submit]):not([type=button]),textarea').forEach(function(el){"
+        "if(el.disabled||el.readOnly)return;var m=meta(el),t=(el.type||'').toLowerCase(),v='';"
+        "if(el.tagName==='TEXTAREA'&&/cover|letter|note|why|summary|about/.test(m))v=d.coverLetter;"
+        "else if(t==='email'||/e-?mail/.test(m))v=d.email;"
+        "else if(t==='tel'||/phone|mobile|tel/.test(m))v=d.phone;"
+        "else if(/linkedin/.test(m))v=d.linkedin;"
+        "else if(/github/.test(m))v=d.github;"
+        "else if(/portfolio|website|personal.?site|blog/.test(m))v=d.portfolio;"
+        "else if(/first.?name|given.?name|fname/.test(m))v=d.firstName;"
+        "else if(/last.?name|family.?name|surname|lname/.test(m))v=d.lastName;"
+        "else if(/full.?name|\\bname\\b/.test(m)&&!/company|user|file/.test(m))v=d.fullName;"
+        "else if(/city|location|address/.test(m))v=d.location;"
+        "if(v&&sv(el,v))n++;});}"
+        "fillDoc(document);document.querySelectorAll('iframe').forEach(function(f){try{if(f.contentDocument)fillDoc(f.contentDocument);}catch(e){}});"
+        "var b=document.createElement('div');b.textContent=n?'AI JobSnap Autofill: filled '+n+' field'+(n===1?'':'s')+'.':'AI JobSnap Autofill: no matching fields detected on this page.';"
+        "b.style.cssText='position:fixed;bottom:20px;right:20px;z-index:2147483647;background:#064e3b;color:#ecfdf5;border:1px solid #19d889;padding:10px 14px;border-radius:10px;font:600 13px system-ui,sans-serif;box-shadow:0 10px 25px rgba(0,0,0,.35)';"
+        "document.body.appendChild(b);setTimeout(function(){b.remove();},4500);})();"
+    )
+    return js
+
+
 @app.route('/assisted_apply/<int:job_id>', methods=['POST'])
 @login_required
 def assisted_apply(job_id):
     """
-    Assisted Apply (Beta Feature):
-    Automates injecting candidate credentials and opening target application portal.
-    Explicitly noted to users: Experimental beta that may or may not work depending on
-    portal bot protection (Cloudflare, CAPTCHAs, custom auth).
+    Assisted Apply Copilot:
+    Builds a tailored application kit (role-specific pitch, 1-click copy fields,
+    screening answers, and a 1-click browser autofill bookmarklet) for any job,
+    plus supports optional local-desktop browser launch when available.
     """
     try:
         db = JobDatabase()
@@ -9938,90 +11105,98 @@ def assisted_apply(job_id):
         if not jobs:
             return jsonify({
                 'status': 'error',
-                'beta': True,
                 'message': 'Job requisition not found in your database.'
             }), 404
 
-        job = jobs[0]
-        portal_link = (job.get('link') or '').strip()
-        job_title = job.get('title') or 'Target Role'
-        job_company = job.get('company') or 'Employer'
+        user_details = db.get_user_details(current_user.id) or {}
+        user_skills: List[str] = []
+        if user_details.get('resume_parsed_data'):
+            try:
+                parsed = json.loads(user_details['resume_parsed_data']) if isinstance(user_details['resume_parsed_data'], str) else user_details['resume_parsed_data']
+                if isinstance(parsed, dict):
+                    user_skills = [str(s).lower().strip() for s in (parsed.get('skills') or []) if str(s).strip()]
+            except Exception:
+                pass
 
-        if not portal_link or not portal_link.startswith('http'):
+        job = enrich_job_data(jobs[0], user_skills=user_skills)
+        portal_link = _sanitize_external_url(job.get('link') or '')
+        if not portal_link:
             return jsonify({
                 'status': 'error',
-                'beta': True,
-                'message': 'No external job portal URL exists for this requisition. Please use Apply with JobSnap.'
+                'message': 'No valid external job portal URL exists for this requisition.'
             }), 400
 
-        user_details = db.get_user_details(current_user.id) or {}
+        req_data = request.get_json(silent=True) or {}
+        launch_local = bool(req_data.get('launch_local_browser'))
         profile_path = user_details.get('browser_profile_path')
         profile_name = user_details.get('browser_profile_name', 'Default')
+        local_browser_available = bool(
+            uc is not None and not os.environ.get('DYNO') and profile_path and os.path.isdir(profile_path)
+        )
 
-        # Check if undetected_chromedriver is available and a local desktop session can be run
-        if uc is None:
-            return jsonify({
-                'status': 'notice',
-                'beta': True,
-                'fallback': True,
-                'message': (
-                    'Assisted Apply (Beta): Automated browser injection is currently in experimental beta and requires local desktop execution. '
-                    'Third-party portals (Workday, Greenhouse, LinkedIn) frequently block automation with anti-bot protection. '
-                    'Please use "Apply on Portal Directly" to submit your application.'
-                ),
-                'portal_url': portal_link
-            })
-
-        # If browser profile is configured and exists locally:
-        if profile_path and os.path.isdir(profile_path):
+        if launch_local:
+            if not local_browser_available:
+                return jsonify({
+                    'status': 'notice',
+                    'fallback': True,
+                    'message': 'Local Chrome automation is only available when running JobSnap on a desktop with a paired Chrome profile.'
+                })
             try:
                 options = uc.ChromeOptions()
                 options.user_data_dir = profile_path
                 options.profile_directory = profile_name
-                # Non-headless with subprocess so user can see and take over if CAPTCHA appears
                 driver = uc.Chrome(options=options, headless=False, use_subprocess=True)
                 driver.get(portal_link)
                 return jsonify({
                     'status': 'success',
-                    'beta': True,
-                    'message': (
-                        f'Assisted Apply (Beta): Browser launched with your paired profile for {job_title} at {job_company}. '
-                        'Please note this may or may not work on protected portals. If a CAPTCHA or multi-step verification appears, please complete it directly in the browser window.'
-                    ),
+                    'message': f"Opened {job.get('title', 'role')} at {job.get('company', 'company')} in your paired Chrome window.",
                     'portal_url': portal_link
                 })
             except Exception as browser_err:
-                logger.warning(f"Assisted apply browser launch failed: {browser_err}")
+                logger.warning(f"Assisted apply local browser launch failed: {browser_err}")
                 return jsonify({
                     'status': 'notice',
-                    'beta': True,
                     'fallback': True,
-                    'message': (
-                        f'Assisted Apply (Beta): Could not launch dedicated automation window ({browser_err}). '
-                        'Please use "Apply on Portal Directly" to submit directly.'
-                    ),
+                    'message': f'Could not launch local Chrome ({browser_err}). Use the 1-Click Autofill Copilot below instead.',
                     'portal_url': portal_link
                 })
 
-        # If browser profile is not yet paired
+        profile = _build_assisted_profile(current_user, user_details)
+        pitch = _generate_assisted_pitch(job, profile, user_details, use_ai=True)
+        screening_answers = _build_assisted_screening_answers(job, profile, pitch)
+        bookmarklet_href = _build_autofill_bookmarklet(profile, pitch)
+
+        missing_profile_fields = []
+        if not profile['full_name']:
+            missing_profile_fields.append('Full Name')
+        if not profile['phone']:
+            missing_profile_fields.append('Phone')
+        if not profile['resume_url']:
+            missing_profile_fields.append('Resume PDF/DOCX')
+
         return jsonify({
-            'status': 'notice',
-            'beta': True,
-            'fallback': True,
-            'message': (
-                'Assisted Apply (Beta): Your browser profile is not paired yet. '
-                'Because external career sites use strict bot protections, automation may or may not succeed without pairing. '
-                'You can pair your browser in Profile Settings or click "Apply on Portal Directly" to submit directly.'
-            ),
+            'status': 'ready',
             'portal_url': portal_link,
-            'setup_url': url_for('setup_assisted_apply')
+            'job': {
+                'id': job.get('id'),
+                'title': job.get('title') or 'Target Role',
+                'company': job.get('company') or 'Employer',
+                'match_score': job.get('match_score', 80),
+                'matched_skills': job.get('matched_skills') or [],
+            },
+            'profile': profile,
+            'cover_letter': pitch,
+            'screening_answers': screening_answers,
+            'bookmarklet_href': bookmarklet_href,
+            'missing_profile_fields': missing_profile_fields,
+            'profile_settings_url': url_for('profile'),
+            'local_browser_available': local_browser_available,
         })
 
     except Exception as e:
         logger.error(f"Error in assisted_apply for job {job_id}: {e}", exc_info=True)
         return jsonify({
             'status': 'error',
-            'beta': True,
             'message': f'Assisted Apply encountered an error: {str(e)}. Please apply on the portal directly.'
         }), 500
 
@@ -10307,16 +11482,28 @@ def api_get_notifications():
     unread_count = 0
     due_count = 0
 
+    welcome_action_urls = {
+        'welcome_profile': url_for('profile'),
+        'welcome_dashboard': url_for('dashboard'),
+        'welcome_roadmap': url_for('learning_path'),
+        'welcome_post_job': url_for('recruiter_post_job'),
+        'welcome_company': url_for('recruiter_company'),
+        'welcome_outreach': url_for('outreach_studio'),
+    }
+
     for rem in reminders:
+        src_type = rem.get('source_type') or 'contact_note'
+        is_welcome = src_type.startswith('welcome_')
         remind_raw = (rem.get('remind_at') or '').strip()
         is_due = False
-        try:
-            dt = datetime.datetime.fromisoformat(remind_raw.replace('Z', '+00:00'))
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=datetime.timezone.utc)
-            is_due = dt <= now_utc
-        except Exception:
-            is_due = False
+        if not is_welcome:
+            try:
+                dt = datetime.datetime.fromisoformat(remind_raw.replace('Z', '+00:00'))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=datetime.timezone.utc)
+                is_due = dt <= now_utc
+            except Exception:
+                is_due = False
 
         is_unread = not bool(rem.get('is_read'))
         if is_unread or is_due:
@@ -10327,7 +11514,7 @@ def api_get_notifications():
         items.append({
             'id': rem['id'],
             'kind': 'reminder',
-            'source_type': rem.get('source_type') or 'contact_note',
+            'source_type': src_type,
             'contact_id': rem.get('contact_id'),
             'contact_name': rem.get('contact_name') or '',
             'company': rem.get('company') or '',
@@ -10338,7 +11525,7 @@ def api_get_notifications():
             'is_read': bool(rem.get('is_read')),
             'calendar_synced': bool(rem.get('calendar_event_id')),
             'calendar_url': rem.get('calendar_html_link') or '',
-            'action_url': url_for('outreach_studio'),
+            'action_url': welcome_action_urls.get(src_type, url_for('outreach_studio')),
         })
 
     # Sort due/overdue reminders first, then soonest upcoming
@@ -12214,45 +13401,22 @@ def _deliver_bug_report_email(report: Dict[str, Any]) -> bool:
         "</table></div>"
     )
 
-    # 1. Existing SMTP vars (MAIL_SERVER, MAIL_PORT, MAIL_USE_TLS, MAIL_USERNAME, MAIL_PASSWORD, MAIL_FROM)
-    if mail_server and mail_username and mail_password:
-        try:
-            sender = mail_from or mail_username
-            msg = MIMEMultipart('alternative')
-            msg['Subject'] = subject
-            msg['From'] = sender
-            msg['To'] = recipient
-            if user_email and '@' in user_email:
-                msg['Reply-To'] = user_email
-            msg.attach(MIMEText(html_body, 'html', 'utf-8'))
-            if mail_port == 465:
-                with smtplib.SMTP_SSL(mail_server, mail_port, timeout=12) as server:
-                    server.login(mail_username, mail_password)
-                    server.sendmail(sender, [recipient], msg.as_string())
-            else:
-                with smtplib.SMTP(mail_server, mail_port, timeout=12) as server:
-                    if mail_use_tls:
-                        server.starttls()
-                    server.login(mail_username, mail_password)
-                    server.sendmail(sender, [recipient], msg.as_string())
-            logger.info(f"[BugReport #{rid}] Email sent via MAIL_SERVER to {recipient}.")
-            return True
-        except Exception as smtp_err:
-            logger.warning(f"[BugReport #{rid}] MAIL_SERVER SMTP send failed: {smtp_err}")
-
-    # 2. Fallback to existing Gmail API token (SmartEmailer) if token.pickle exists
-    if os.path.exists('token.pickle'):
-        try:
-            emailer = SmartEmailer()
-            if emailer.gmail_service:
-                emailer.send_email(subject, html_body, recipients=[recipient])
-                logger.info(f"[BugReport #{rid}] Email sent via Gmail API to {recipient}.")
-                return True
-        except Exception as gmail_err:
-            logger.warning(f"[BugReport #{rid}] Gmail API send failed: {gmail_err}")
-
-    logger.warning(f"[BugReport #{rid}] Saved to database; MAIL_SERVER/MAIL_USERNAME/MAIL_PASSWORD or token.pickle not configured.")
-    return False
+    plain_body = (
+        f"Bug Report #{rid} ({category})\n"
+        f"User: {username} ({user_email})\n"
+        f"Page: {page_url}\n"
+        f"Viewport: {viewport}\n\n"
+        f"What happened:\n{description}\n"
+        + (f"\nSteps:\n{steps}\n" if steps else "")
+    )
+    reply_addr = user_email if (user_email and '@' in user_email) else None
+    try:
+        _send_transactional_email(recipient, subject, plain_body, html_body, reply_to=reply_addr)
+        logger.info(f"[BugReport #{rid}] Email sent to {recipient}.")
+        return True
+    except Exception as send_err:
+        logger.warning(f"[BugReport #{rid}] Email delivery skipped/failed: {send_err}")
+        return False
 
 
 @app.route('/api/snapy/bug-report', methods=['POST'])
@@ -12502,6 +13666,7 @@ def jobs():
 @app.route('/recruiter/dashboard')
 @login_required
 @require_role('recruiter')
+@require_verified_company
 def recruiter_dashboard():
     if not getattr(current_user, 'onboarding_completed', True):
         return redirect(url_for('onboarding'))
@@ -12510,6 +13675,7 @@ def recruiter_dashboard():
 @app.route('/api/recruiters/<int:recruiter_id>/dashboard')
 @login_required
 @require_role('recruiter')
+@require_verified_company
 def api_recruiter_dashboard(recruiter_id):
     if recruiter_id != current_user.id:
         return jsonify({'error': 'Unauthorized'}), 403
@@ -12657,6 +13823,7 @@ def api_add_application():
 @app.route('/api/applications/<int:application_id>/status', methods=['PATCH'])
 @login_required
 @require_role('recruiter')
+@require_verified_company
 def api_update_application_status(application_id):
     try:
         data = request.get_json()
@@ -12698,11 +13865,12 @@ def api_mark_notification_read(recruiter_id, notification_id):
 @app.route('/recruiter/post-job')
 @login_required
 @require_role('recruiter')
+@require_verified_company
 def recruiter_post_job():
     db = JobDatabase()
     company = db.get_company_by_recruiter(current_user.id)
     company_name = company['company_name'] if company and company.get('company_name') else ''
-    return render_template('post_job.html', company_name=company_name)
+    return render_template('post_job.html', company_name=company_name, company=company)
 
 @app.route('/recruiter/company')
 @login_required
@@ -12713,16 +13881,23 @@ def recruiter_company():
 @app.route('/api/jobs', methods=['POST'])
 @login_required
 @require_role('recruiter')
+@require_verified_company
 def api_post_job():
     try:
         data = request.get_json()
         if not data:
             return jsonify({'error': 'No data provided'}), 400
 
-        title = data.get('title', '').strip()
-        company = data.get('company', '').strip()
+        db = JobDatabase()
+        verified_company = db.get_company_by_recruiter(current_user.id)
+        if not verified_company or (verified_company.get('verification_status') or 'unverified') != 'verified':
+            return jsonify({'error': 'Verified company profile is required before posting a job.'}), 403
+
+        title = (data.get('title') or '').strip()
+        # Anti-impersonation lock: always bind posted jobs to the recruiter's verified company name
+        company = (verified_company.get('company_name') or '').strip()
         if not title or not company:
-            return jsonify({'error': 'Title and company are required'}), 400
+            return jsonify({'error': 'Title and verified company are required'}), 400
 
         job = Job(
             title=title,
@@ -12740,10 +13915,9 @@ def api_post_job():
             posted_date=datetime.datetime.now().isoformat(),
         )
 
-        db = JobDatabase()
         db.add_job(job, user_id=current_user.id, posted_by_recruiter_id=current_user.id)
 
-        return jsonify({'message': 'Job posted successfully'}), 201
+        return jsonify({'message': 'Job posted successfully', 'company': company}), 201
     except Exception as e:
         logger.error(f"Failed to post job: {e}")
         return jsonify({'error': 'Failed to post job'}), 500
@@ -12806,13 +13980,478 @@ def update_company(recruiter_id):
             return jsonify({'success': False, 'message': 'Validation failed.', 'errors': errors}), 400
 
         cleaned = sanitize_company_data(merged)
+        was_verified = (existing.get('verification_status') or 'unverified') == 'verified'
+        name_changed = (cleaned.get('company_name', '').strip().lower() != (existing.get('company_name') or '').strip().lower())
+        website_changed = extract_domain_from_url(cleaned.get('website', '')) != extract_domain_from_url(existing.get('website') or '')
+        reverification_required = bool(was_verified and (name_changed or website_changed))
+
         if db.save_company(recruiter_id, cleaned):
+            if reverification_required:
+                db.update_company_verification(
+                    recruiter_id,
+                    status='unverified',
+                    method='',
+                    verified_domain='',
+                    notes='Company name or website changed; re-verification required.',
+                )
+                db.set_user_role_pending_onboarding(recruiter_id, 'recruiter')
+                current_user.onboarding_completed = False
             company = db.get_company_by_recruiter(recruiter_id)
-            return jsonify({'success': True, 'message': 'Company profile updated.', 'data': company})
+            return jsonify({
+                'success': True,
+                'message': (
+                    'Company profile updated. Because your company name or website changed, please re-verify your company.'
+                    if reverification_required
+                    else 'Company profile updated.'
+                ),
+                'reverification_required': reverification_required,
+                'data': company,
+            })
         return jsonify({'success': False, 'message': 'Failed to update company profile.'}), 500
     except Exception as e:
         logger.error(f"Failed to update company for recruiter {recruiter_id}: {e}")
         return jsonify({'success': False, 'message': 'Failed to update company profile.'}), 500
+
+
+@app.route('/api/company/verify/send-otp', methods=['POST'])
+@login_required
+@require_role('recruiter')
+def api_company_verify_send_otp():
+    """Save recruiter company details and send a 6-digit corporate-domain OTP via Resend."""
+    if not _check_rate_limit('company_otp_send', f'{current_user.id}:{_client_ip()}', 3, 900):
+        return jsonify({'success': False, 'error': 'Too many verification code requests. Please wait 15 minutes and try again.'}), 429
+
+    data = request.get_json(silent=True) or request.form.to_dict() or {}
+    company_name = str(data.get('company_name') or '').strip()
+    industry = str(data.get('industry') or '').strip() or 'Technology'
+    website = str(data.get('website') or '').strip()
+    linkedin = str(data.get('linkedin') or '').strip()
+    work_email = str(data.get('work_email') or '').strip().lower()
+
+    if website and not re.match(r'^https?://', website, re.IGNORECASE):
+        website = 'https://' + website
+    if linkedin and not re.match(r'^https?://', linkedin, re.IGNORECASE):
+        linkedin = 'https://' + linkedin
+
+    db = JobDatabase()
+    existing = db.get_company_by_recruiter(current_user.id) or {}
+    merged = {
+        **existing,
+        'company_name': company_name or existing.get('company_name') or '',
+        'industry': industry or existing.get('industry') or 'Technology',
+        'website': website or existing.get('website') or '',
+        'linkedin': linkedin or existing.get('linkedin') or '',
+    }
+    errors = validate_company(merged, require_website=True)
+    if errors:
+        return jsonify({'success': False, 'error': errors[0], 'errors': errors}), 400
+
+    ok_email, domain, email_err = validate_work_email_for_company(work_email, merged['website'])
+    if not ok_email:
+        return jsonify({'success': False, 'error': email_err}), 400
+
+    if not app.config.get('TESTING') and not check_domain_has_mx(domain):
+        return jsonify({
+            'success': False,
+            'error': f'Domain "{domain}" does not have valid mail (MX) records. Check your website/email or upload a business document instead.',
+        }), 400
+
+    cleaned = sanitize_company_data(merged)
+    if not db.save_company(current_user.id, cleaned):
+        return jsonify({'success': False, 'error': 'Could not save company profile.'}), 500
+
+    otp_code = f"{secrets.randbelow(1000000):06d}"
+    code_hash = hashlib.sha256(otp_code.encode('utf-8')).hexdigest()
+    now = datetime.datetime.utcnow()
+    expires_at = now + datetime.timedelta(minutes=10)
+
+    conn = connect_database(db.db_path, timeout=10)
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE company_verification_tokens SET used_at = ? WHERE recruiter_id = ? AND used_at IS NULL",
+            (now.isoformat(), current_user.id),
+        )
+        cursor.execute(
+            """
+            INSERT INTO company_verification_tokens
+                (recruiter_id, work_email, domain, code_hash, attempts, expires_at, created_at)
+            VALUES (?, ?, ?, ?, 0, ?, ?)
+            """,
+            (current_user.id, work_email, domain, code_hash, expires_at.isoformat(), now.isoformat()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    db.update_company_verification(
+        current_user.id,
+        status='unverified',
+        method='work_email_otp',
+        work_email=work_email,
+        verified_domain=domain,
+    )
+
+    plain_body = (
+        f"Your AI JobSnap company verification code for {cleaned['company_name']} is:\n\n"
+        f"{otp_code}\n\n"
+        "Enter this 6-digit code in your recruiter onboarding screen to verify your company domain.\n"
+        "This code expires in 10 minutes.\n"
+    )
+    html_body = _build_auth_email_html(
+        badge='Company Verification',
+        heading=f"Verify {cleaned['company_name']} on AI JobSnap",
+        intro=f"Use the 6-digit verification code below to confirm your corporate domain ({domain}): {otp_code}",
+        cta_label=f"Verification Code: {otp_code}",
+        cta_link=f"{_get_public_base_url()}/onboarding",
+        expiry_note='This one-time verification code expires in 10 minutes (max 5 attempts).',
+        footer_note='If you did not request recruiter verification on AI JobSnap, you can safely ignore this email.',
+    )
+
+    try:
+        _send_transactional_email(
+            to_email=work_email,
+            subject=f"{otp_code} — Verify {cleaned['company_name']} on AI JobSnap",
+            plain_body=plain_body,
+            html_body=html_body,
+        )
+    except Exception as send_err:
+        logger.error(f"Company OTP email failed for recruiter {current_user.id}: {send_err}")
+        return jsonify({'success': False, 'error': 'Could not send verification email right now. Please try again.'}), 502
+
+    return jsonify({
+        'success': True,
+        'message': f'6-digit verification code sent to {work_email}. Check your inbox.',
+        'domain': domain,
+    })
+
+
+@app.route('/api/company/verify/confirm-otp', methods=['POST'])
+@login_required
+@require_role('recruiter')
+def api_company_verify_confirm_otp():
+    """Verify the 6-digit corporate work-email OTP and unlock the Recruiter Dashboard."""
+    if not _check_rate_limit('company_otp_verify', f'{current_user.id}:{_client_ip()}', 10, 900):
+        return jsonify({'success': False, 'error': 'Too many verification attempts. Please wait 15 minutes.'}), 429
+
+    data = request.get_json(silent=True) or request.form.to_dict() or {}
+    code = re.sub(r'\D', '', str(data.get('code') or ''))
+    if len(code) != 6:
+        return jsonify({'success': False, 'error': 'Enter the 6-digit verification code sent to your work email.'}), 400
+
+    db = JobDatabase()
+    now_iso = datetime.datetime.utcnow().isoformat()
+    conn = connect_database(db.db_path, timeout=10)
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT id, work_email, domain, code_hash, attempts, expires_at
+            FROM company_verification_tokens
+            WHERE recruiter_id = ? AND used_at IS NULL
+            ORDER BY id DESC LIMIT 1
+            """,
+            (current_user.id,),
+        )
+        row = cursor.fetchone()
+        if not row:
+            return jsonify({'success': False, 'error': 'No active verification code found. Please request a new code.'}), 400
+
+        token_id, work_email, domain, stored_hash, attempts, expires_at = row
+        if expires_at <= now_iso:
+            cursor.execute("UPDATE company_verification_tokens SET used_at = ? WHERE id = ?", (now_iso, token_id))
+            conn.commit()
+            return jsonify({'success': False, 'error': 'Verification code expired. Please request a new code.'}), 400
+
+        if int(attempts or 0) >= 5:
+            cursor.execute("UPDATE company_verification_tokens SET used_at = ? WHERE id = ?", (now_iso, token_id))
+            conn.commit()
+            return jsonify({'success': False, 'error': 'Too many incorrect attempts. Please request a new code.'}), 429
+
+        provided_hash = hashlib.sha256(code.encode('utf-8')).hexdigest()
+        if not hmac.compare_digest(provided_hash, stored_hash):
+            new_attempts = int(attempts or 0) + 1
+            if new_attempts >= 5:
+                cursor.execute(
+                    "UPDATE company_verification_tokens SET attempts = ?, used_at = ? WHERE id = ?",
+                    (new_attempts, now_iso, token_id),
+                )
+            else:
+                cursor.execute(
+                    "UPDATE company_verification_tokens SET attempts = ? WHERE id = ?",
+                    (new_attempts, token_id),
+                )
+            conn.commit()
+            remaining = max(0, 5 - new_attempts)
+            return jsonify({
+                'success': False,
+                'error': (
+                    'Invalid code. Too many failed attempts — please request a new code.'
+                    if remaining == 0
+                    else f'Invalid verification code. {remaining} attempt(s) remaining.'
+                ),
+            }), 400
+
+        cursor.execute("UPDATE company_verification_tokens SET used_at = ? WHERE id = ?", (now_iso, token_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+    db.update_company_verification(
+        current_user.id,
+        status='verified',
+        method='work_email_otp',
+        work_email=work_email,
+        verified_domain=domain,
+        notes='',
+    )
+    db.complete_user_onboarding(current_user.id, 'recruiter')
+    current_user.role = 'recruiter'
+    current_user.onboarding_completed = True
+    session['show_spotlight_tour'] = True
+
+    return jsonify({
+        'success': True,
+        'verified': True,
+        'message': f'Company verified via @{domain}! Unlocking your Recruiter Dashboard...',
+        'redirect_url': url_for('recruiter_dashboard', tour=1),
+    })
+
+
+@app.route('/api/company/verify/upload-doc', methods=['POST'])
+@login_required
+@require_role('recruiter')
+def api_company_verify_upload_doc():
+    """Upload a business registration/proof document for manual admin review."""
+    if not _check_rate_limit('company_doc_upload', f'{current_user.id}:{_client_ip()}', 5, 3600):
+        return jsonify({'success': False, 'error': 'Too many document submissions. Please wait before trying again.'}), 429
+
+    company_name = str(request.form.get('company_name') or '').strip()
+    industry = str(request.form.get('industry') or '').strip() or 'Technology'
+    website = str(request.form.get('website') or '').strip()
+    linkedin = str(request.form.get('linkedin') or '').strip()
+    note = str(request.form.get('notes') or '').strip()[:500]
+
+    if website and not re.match(r'^https?://', website, re.IGNORECASE):
+        website = 'https://' + website
+    if linkedin and not re.match(r'^https?://', linkedin, re.IGNORECASE):
+        linkedin = 'https://' + linkedin
+
+    db = JobDatabase()
+    existing = db.get_company_by_recruiter(current_user.id) or {}
+    merged = {
+        **existing,
+        'company_name': company_name or existing.get('company_name') or '',
+        'industry': industry or existing.get('industry') or 'Technology',
+        'website': website or existing.get('website') or '',
+        'linkedin': linkedin or existing.get('linkedin') or '',
+    }
+    errors = validate_company(merged, require_website=True)
+    if errors:
+        return jsonify({'success': False, 'error': errors[0], 'errors': errors}), 400
+
+    doc_file = request.files.get('document')
+    ok_doc, ext, doc_err = validate_verification_document(doc_file)
+    if not ok_doc:
+        return jsonify({'success': False, 'error': doc_err}), 400
+
+    doc_dir = os.path.join(UPLOAD_FOLDER, 'company_docs', str(current_user.id))
+    os.makedirs(doc_dir, exist_ok=True)
+    stored_name = f"{uuid.uuid4().hex}.{ext}"
+    doc_path = os.path.join(doc_dir, stored_name)
+    doc_file.save(doc_path)
+
+    cleaned = sanitize_company_data(merged)
+    if not db.save_company(current_user.id, cleaned):
+        return jsonify({'success': False, 'error': 'Could not save company profile.'}), 500
+
+    domain = extract_domain_from_url(cleaned.get('website') or '')
+    db.update_company_verification(
+        current_user.id,
+        status='pending_review',
+        method='document_review',
+        verified_domain=domain,
+        doc_path=doc_path,
+        notes=note,
+    )
+    db.set_user_role_pending_onboarding(current_user.id, 'recruiter')
+    current_user.onboarding_completed = False
+
+    # Best-effort notify admin via Resend
+    admin_email = (os.environ.get('ADMIN_ALERT_EMAIL') or ADMIN_ALERT_EMAIL or '').strip()
+    if admin_email and not app.config.get('TESTING'):
+        try:
+            review_url = f"{_get_public_base_url()}/admin/company-verifications"
+            _send_transactional_email(
+                to_email=admin_email,
+                subject=f"[AI JobSnap] Company Verification Pending: {cleaned['company_name']}",
+                plain_body=(
+                    f"Recruiter @{current_user.username} ({current_user.email or 'N/A'}) submitted "
+                    f"a verification document for {cleaned['company_name']} ({cleaned.get('website') or 'N/A'}).\n\n"
+                    f"Review here: {review_url}\n"
+                ),
+                html_body=_build_auth_email_html(
+                    badge='Admin Review',
+                    heading=f"New Company Verification: {cleaned['company_name']}",
+                    intro=f"Recruiter @{current_user.username} uploaded a verification document for {cleaned['company_name']} ({domain}).",
+                    cta_label='Review Verification Queue',
+                    cta_link=review_url,
+                    expiry_note='The recruiter cannot access the dashboard or post jobs until approved.',
+                    footer_note='AI JobSnap Trust & Safety',
+                ),
+            )
+        except Exception as notify_err:
+            logger.warning(f"Admin company verification alert failed: {notify_err}")
+
+    return jsonify({
+        'success': True,
+        'verification_status': 'pending_review',
+        'message': 'Document submitted! Our team will review your company shortly. You can also verify instantly using a corporate work email anytime.',
+    })
+
+
+@app.route('/uploads/company_docs/<int:recruiter_id>/<path:filename>')
+@login_required
+def serve_company_verification_doc(recruiter_id, filename):
+    if recruiter_id != current_user.id and not getattr(current_user, 'is_admin', False):
+        abort(403)
+    directory = os.path.join(UPLOAD_FOLDER, 'company_docs', str(recruiter_id))
+    resp = send_from_directory(directory, filename, as_attachment=True)
+    resp.headers['Content-Security-Policy'] = "default-src 'none'; sandbox"
+    resp.headers['X-Content-Type-Options'] = 'nosniff'
+    resp.headers['X-Download-Options'] = 'noopen'
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
+
+
+@app.route('/admin/company-verifications/<int:recruiter_id>/preview', methods=['GET'])
+@login_required
+@require_admin
+def admin_company_verification_preview(recruiter_id):
+    """Render an inert, flattened PNG preview of a submitted verification doc (zero JS/macros)."""
+    db = JobDatabase()
+    company = db.get_company_by_recruiter(recruiter_id)
+    doc_path = (company.get('verification_doc_path') or '').strip() if company else ''
+    if not doc_path or not os.path.isfile(doc_path):
+        abort(404)
+    page = max(0, request.args.get('page', 0, type=int) or 0)
+    try:
+        png_bytes, total_pages = render_safe_doc_preview_png(doc_path, page=page)
+    except Exception as preview_err:
+        logger.warning(f"Failed rendering safe preview for recruiter {recruiter_id}: {preview_err}")
+        abort(422)
+    resp = Response(png_bytes, mimetype='image/png')
+    resp.headers['Content-Security-Policy'] = "default-src 'none'; sandbox"
+    resp.headers['X-Content-Type-Options'] = 'nosniff'
+    resp.headers['Cache-Control'] = 'no-store'
+    resp.headers['X-Doc-Pages'] = str(total_pages)
+    return resp
+
+
+@app.route('/admin/company-verifications', methods=['GET'])
+@login_required
+@require_admin
+def admin_company_verifications():
+    db = JobDatabase()
+    status_filter = (request.args.get('status') or '').strip() or None
+    companies = db.list_companies_for_verification(status=status_filter)
+    for c in companies:
+        raw_doc = (c.get('verification_doc_path') or '').strip()
+        c['doc_filename'] = os.path.basename(raw_doc) if raw_doc else ''
+        c['doc_sha256'] = ''
+        if raw_doc and os.path.isfile(raw_doc):
+            try:
+                c['doc_sha256'] = compute_file_sha256(raw_doc)
+            except Exception:
+                c['doc_sha256'] = ''
+    return render_template(
+        'admin_company_verifications.html',
+        companies=companies,
+        status_filter=status_filter or 'all',
+        csrf_token=_admin_csrf_token(),
+    )
+
+
+@app.route('/admin/company-verifications/<int:recruiter_id>/decision', methods=['POST'])
+@login_required
+@require_admin
+def admin_company_verification_decision(recruiter_id):
+    _check_admin_csrf()
+    decision = (request.form.get('decision') or '').strip().lower()
+    reason = (request.form.get('reason') or '').strip()[:400]
+    if decision not in ('approve', 'reject'):
+        abort(400)
+
+    db = JobDatabase()
+    company = db.get_company_by_recruiter(recruiter_id)
+    if not company:
+        flash('Company record not found.', 'danger')
+        return redirect(url_for('admin_company_verifications'))
+
+    recruiter_user = User.get(recruiter_id)
+    if decision == 'approve':
+        db.update_company_verification(
+            recruiter_id,
+            status='verified',
+            method=company.get('verification_method') or 'document_review',
+            notes='',
+            reviewed_by=current_user.id,
+        )
+        db.complete_user_onboarding(recruiter_id, 'recruiter')
+        flash(f"Approved {company.get('company_name')}. Recruiter dashboard is now unlocked.", 'success')
+        if recruiter_user and recruiter_user.email and not app.config.get('TESTING'):
+            try:
+                dash_url = f"{_get_public_base_url()}/recruiter/dashboard"
+                _send_transactional_email(
+                    to_email=recruiter_user.email,
+                    subject=f"Your company {company.get('company_name')} is verified on AI JobSnap!",
+                    plain_body=f"Good news! {company.get('company_name')} has been verified. Open your Recruiter Dashboard: {dash_url}",
+                    html_body=_build_auth_email_html(
+                        badge='Verified Employer',
+                        heading=f"{company.get('company_name')} is verified!",
+                        intro='Your company verification has been approved. You now have full access to the Recruiter Dashboard and Job Posting.',
+                        cta_label='Open Recruiter Dashboard',
+                        cta_link=dash_url,
+                        expiry_note='All jobs you publish will automatically display your verified company badge.',
+                        footer_note='AI JobSnap Trust & Safety',
+                    ),
+                )
+            except Exception as mail_err:
+                logger.warning(f"Failed sending company approval email: {mail_err}")
+    else:
+        db.update_company_verification(
+            recruiter_id,
+            status='rejected',
+            notes=reason or 'Verification document could not be confirmed. Please re-submit or verify via work email.',
+            reviewed_by=current_user.id,
+        )
+        db.set_user_role_pending_onboarding(recruiter_id, 'recruiter')
+        flash(f"Rejected verification for {company.get('company_name')}.", 'warning')
+        if recruiter_user and recruiter_user.email and not app.config.get('TESTING'):
+            try:
+                ob_url = f"{_get_public_base_url()}/onboarding"
+                _send_transactional_email(
+                    to_email=recruiter_user.email,
+                    subject=f"Action needed: Company verification for {company.get('company_name')}",
+                    plain_body=(
+                        f"We could not verify {company.get('company_name')}.\n"
+                        f"Reason: {reason or 'Document could not be confirmed.'}\n\n"
+                        f"Please retry in onboarding: {ob_url}"
+                    ),
+                    html_body=_build_auth_email_html(
+                        badge='Action Required',
+                        heading=f"Verification update for {company.get('company_name')}",
+                        intro=f"We could not verify your submission. Reason: {reason or 'Document could not be confirmed.'}",
+                        cta_label='Return to Verification',
+                        cta_link=ob_url,
+                        expiry_note='You can upload a clearer document or verify instantly with a corporate work email.',
+                        footer_note='AI JobSnap Trust & Safety',
+                    ),
+                )
+            except Exception as mail_err:
+                logger.warning(f"Failed sending company rejection email: {mail_err}")
+
+    return redirect(url_for('admin_company_verifications'))
 
 @app.route('/api/recruiters/<int:recruiter_id>/company/logo', methods=['POST'])
 @require_recruiter_company_owner

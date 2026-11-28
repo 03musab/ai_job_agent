@@ -51,7 +51,7 @@
                     Purge all global contact records across the platform.
                 </p>
                 <form action="{{ url_for('clear_global_contacts') }}" method="POST"
-                    onsubmit="return confirm('CRITICAL: Purge ALL global contacts permanently?');">
+                    onsubmit="return window.snapyConfirmForm(event, this, 'Purge ALL global contacts permanently?', { mood: 'sad', title: 'Snapy · Critical Action', subtext: 'This will wipe the entire global contact directory for all users.', confirmText: 'Yes, Purge All', cancelText: 'Cancel', destructive: true });">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                     <button type="submit"
                         class="w-full border border-error/40 text-error hover:bg-error/10 font-data-mono text-[10px] uppercase py-2 rounded transition-colors">

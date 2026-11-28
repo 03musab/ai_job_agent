@@ -399,6 +399,10 @@
                                 <span class="material-symbols-outlined text-[17px] text-tertiary">upload_file</span>
                                 <span>Admin Uploads</span>
                             </a>
+                            <a href="{{ url_for('admin_company_verifications') }}" class="flex items-center gap-2.5 px-3 py-2 text-on-surface hover:bg-primary/10 hover:text-primary rounded-lg transition-colors font-medium">
+                                <span class="material-symbols-outlined text-[17px] text-tertiary">verified_user</span>
+                                <span>Company Verifications</span>
+                            </a>
                             {% endif %}
                         </div>
 
@@ -720,11 +724,14 @@
 
                 listEl.innerHTML = items.map((item) => {
                     const isReminder = item.kind === 'reminder';
+                    const isWelcome = String(item.source_type || '').startsWith('welcome_');
                     const badgeHtml = item.is_due
                         ? `<span style="background: rgba(225, 29, 72, 0.14); color: #e11d48; border: 1px solid rgba(225, 29, 72, 0.35); padding: 1px 6px; border-radius: 999px; font-size: 9px; font-weight: 800; text-transform: uppercase;">Due</span>`
-                        : (isReminder
-                            ? `<span style="background: rgba(16, 185, 129, 0.14); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.35); padding: 1px 6px; border-radius: 999px; font-size: 9px; font-weight: 800; text-transform: uppercase;">Reminder</span>`
-                            : `<span style="background: rgba(245, 158, 11, 0.14); color: #d97706; border: 1px solid rgba(245, 158, 11, 0.35); padding: 1px 6px; border-radius: 999px; font-size: 9px; font-weight: 800; text-transform: uppercase;">${escHtml(item.source_type || 'Alert')}</span>`);
+                        : (isWelcome
+                            ? `<span style="background: rgba(59, 130, 246, 0.14); color: #2563eb; border: 1px solid rgba(59, 130, 246, 0.35); padding: 1px 6px; border-radius: 999px; font-size: 9px; font-weight: 800; text-transform: uppercase;">Welcome</span>`
+                            : (isReminder
+                                ? `<span style="background: rgba(16, 185, 129, 0.14); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.35); padding: 1px 6px; border-radius: 999px; font-size: 9px; font-weight: 800; text-transform: uppercase;">Reminder</span>`
+                                : `<span style="background: rgba(245, 158, 11, 0.14); color: #d97706; border: 1px solid rgba(245, 158, 11, 0.35); padding: 1px 6px; border-radius: 999px; font-size: 9px; font-weight: 800; text-transform: uppercase;">${escHtml(item.source_type || 'Alert')}</span>`));
 
                     const safeCalUrl = (item.calendar_url && /^https?:\/\//i.test(item.calendar_url)) ? item.calendar_url : '';
                     const calHtml = safeCalUrl

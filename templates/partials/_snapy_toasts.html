@@ -426,6 +426,7 @@
             card.setAttribute('aria-modal', 'false');
 
             const confirmBtnClass = isDestructive ? 'is-destructive' : 'is-primary';
+            const confirmIcon = options.confirmIcon || (isDestructive ? 'delete' : 'check');
 
             card.innerHTML = `
                 <div class="flex items-start gap-3.5">
@@ -446,7 +447,7 @@
                         ${escapeHtml(cancelText)}
                     </button>
                     <button type="button" class="snapy-confirm-ok ${confirmBtnClass}">
-                        ${isDestructive ? '<span class="material-symbols-outlined text-[15px]">delete</span>' : '<span class="material-symbols-outlined text-[15px]">check</span>'}
+                        <span class="material-symbols-outlined text-[15px]">${escapeHtml(confirmIcon)}</span>
                         <span>${escapeHtml(confirmText)}</span>
                     </button>
                 </div>
