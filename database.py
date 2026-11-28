@@ -102,7 +102,7 @@ def _translate_statement(statement: str) -> str:
     return _replace_placeholders(statement)
 
 
-_USER_ID_PK_TABLES = {"user_details", "user_scrape_cooldowns"}
+_USER_ID_PK_TABLES = {"user_details", "user_scrape_cooldowns", "user_assisted_apply_cooldowns"}
 
 
 class _PostgresCursor:

@@ -136,13 +136,18 @@
                         <span>Apply on company website</span>
                         <span class="material-symbols-outlined text-[17px]">open_in_new</span>
                     </a>
-                    <button type="button" onclick="openApplyModal({{ job.id }}, '{{ job.title|escape }}', '{{ job.company|escape }}', '{{ job.link|escape }}')"
+                    <button type="button"
+                        onclick="openApplyModal(Number(this.dataset.jobId), this.dataset.jobTitle, this.dataset.jobCompany, this.dataset.jobLink)"
+                        data-job-id="{{ job.id }}"
+                        data-job-title="{{ job.title }}"
+                        data-job-company="{{ job.company }}"
+                        data-job-link="{{ job.link }}"
                         id="btn-assisted-apply"
-                        class="px-4 py-2.5 min-h-[44px] border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 font-bold text-[13px] rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs flex-1 sm:flex-initial"
-                        title="Assisted Apply Copilot — 1-click autofill bookmarklet, tailored cover letter, and instant field copy">
-                        <span class="material-symbols-outlined text-[17px] text-emerald-600 dark:text-emerald-400">bolt</span>
-                        <span>Assisted Apply</span>
-                        <span class="px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 uppercase tracking-wider">Copilot</span>
+                        class="px-4 py-2.5 min-h-[44px] border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 font-bold text-[13px] rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs flex-1 sm:flex-initial whitespace-nowrap"
+                        title="Assisted Apply Copilot (Beta Testing) — 1-click autofill bookmarklet, tailored cover letter, and instant field copy">
+                        <span class="material-symbols-outlined text-[17px] text-emerald-600 dark:text-emerald-400 shrink-0">bolt</span>
+                        <span id="btn-assisted-apply-label">Assisted Apply</span>
+                        <span id="btn-assisted-apply-badge" class="px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35 uppercase tracking-wider whitespace-nowrap shrink-0 tabular-nums">Beta</span>
                     </button>
                     {% endif %}
 
@@ -589,16 +594,34 @@
                     <span class="material-symbols-outlined text-[20px]">bolt</span>
                 </div>
                 <div class="min-w-0">
-                    <div class="flex items-center gap-2">
+                    <div class="flex flex-wrap items-center gap-2">
                         <h3 class="text-slate-900 dark:text-slate-100 text-[16px] font-bold">Assisted Apply Copilot</h3>
-                        <span class="px-2 py-0.5 rounded text-[9.5px] font-mono font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 uppercase tracking-wider">Live Kit</span>
+                        <span class="px-2 py-0.5 rounded text-[9.5px] font-mono font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35 uppercase tracking-wider whitespace-nowrap shrink-0">Beta Testing</span>
+                        <span id="assisted-modal-cd-pill" class="hidden px-2 py-0.5 rounded text-[9.5px] font-mono font-bold bg-amber-500/15 text-amber-800 dark:text-amber-200 border border-amber-500/35 uppercase tracking-wider whitespace-nowrap shrink-0 tabular-nums">Wait 300s</span>
                     </div>
                     <p id="assisted-modal-subtitle" class="text-[12px] text-slate-500 truncate">{{ job.title }} · {{ job.company }}</p>
                 </div>
             </div>
-            <button type="button" onclick="closeApplyModal()" class="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 rounded-lg transition-colors cursor-pointer">
+            <button type="button" onclick="closeApplyModal()" class="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 rounded-lg transition-colors cursor-pointer shrink-0">
                 <span class="material-symbols-outlined text-[19px]">close</span>
             </button>
+        </div>
+
+        <!-- Global Per-User Beta Cooldown Banner (persists across job posts) -->
+        <div id="assisted-cooldown-banner" class="hidden rounded-xl border border-amber-500/35 bg-amber-500/10 p-3.5 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="font-mono text-[11px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300 flex items-center gap-1.5 whitespace-nowrap shrink-0 tabular-nums">
+                    <span class="material-symbols-outlined text-[16px] shrink-0">hourglass_top</span>
+                    <span id="assisted-cooldown-label">Cooldown: 300s</span>
+                </span>
+                <span class="text-[11px] text-amber-900/80 dark:text-amber-200/80 font-medium">Beta Testing · Applies across all jobs</span>
+            </div>
+            <div class="w-full bg-amber-500/20 rounded-full h-1.5 overflow-hidden">
+                <div id="assisted-cooldown-bar" class="h-full rounded-full transition-all duration-300 ease-linear bg-amber-500" style="width: 100%;"></div>
+            </div>
+            <p class="text-[11.5px] text-slate-700 dark:text-slate-300 leading-snug">
+                You recently generated an Assisted Apply kit. During Beta Testing, a per-account cooldown applies even when switching to another job post. You can still apply directly using <strong>Open Application Portal</strong> below.
+            </p>
         </div>
 
         <!-- Loading Skeleton -->
@@ -1358,6 +1381,132 @@ html.dark #job-details-page #btn-applied-state {
     let activeAssistedJob = null;
     let activeAssistedBookmarklet = '';
 
+    // Global per-user Beta Testing cooldown (persists across job posts via server + localStorage)
+    const ASSISTED_CD_STORAGE_KEY = 'jobsnap_assisted_apply_cd_u{{ current_user.id }}';
+    const assistedCdState = {
+        cooldownUntilMs: 0,
+        cooldownTotalSec: 300,
+    };
+
+    function getAssistedCdRemainingSec() {
+        if (!assistedCdState.cooldownUntilMs) return 0;
+        const diff = assistedCdState.cooldownUntilMs - Date.now();
+        return diff > 0 ? Math.ceil(diff / 1000) : 0;
+    }
+
+    function saveAssistedCdCache() {
+        try {
+            localStorage.setItem(ASSISTED_CD_STORAGE_KEY, JSON.stringify({
+                cooldownUntilMs: assistedCdState.cooldownUntilMs,
+                cooldownTotalSec: assistedCdState.cooldownTotalSec,
+            }));
+        } catch (_) {}
+    }
+
+    function loadAssistedCdCache() {
+        try {
+            const raw = JSON.parse(localStorage.getItem(ASSISTED_CD_STORAGE_KEY) || '{}');
+            if (raw.cooldownUntilMs && Number(raw.cooldownUntilMs) > Date.now()) {
+                assistedCdState.cooldownUntilMs = Number(raw.cooldownUntilMs);
+                assistedCdState.cooldownTotalSec = Number(raw.cooldownTotalSec) || 300;
+            }
+        } catch (_) {}
+    }
+
+    function applyAssistedCdFromServer(data) {
+        if (!data || typeof data !== 'object') return;
+        const rem = Number(data.cooldown_remaining || 0);
+        const total = Number(data.cooldown_seconds || rem || 300);
+        if (rem > 0) {
+            assistedCdState.cooldownUntilMs = Date.now() + (rem * 1000);
+            assistedCdState.cooldownTotalSec = Math.max(total, rem);
+        } else if (data.cooldown_until && Number(data.cooldown_until) * 1000 > Date.now()) {
+            assistedCdState.cooldownUntilMs = Number(data.cooldown_until) * 1000;
+            assistedCdState.cooldownTotalSec = Math.max(total, Math.ceil((assistedCdState.cooldownUntilMs - Date.now()) / 1000));
+        } else if (data.can_generate === true) {
+            assistedCdState.cooldownUntilMs = 0;
+        }
+        saveAssistedCdCache();
+        renderAssistedCdUI();
+    }
+
+    function renderAssistedCdUI() {
+        const rem = getAssistedCdRemainingSec();
+        const badgeEl = document.getElementById('btn-assisted-apply-badge');
+        const pillEl = document.getElementById('assisted-modal-cd-pill');
+        const bannerEl = document.getElementById('assisted-cooldown-banner');
+        const labelEl = document.getElementById('assisted-cooldown-label');
+        const barEl = document.getElementById('assisted-cooldown-bar');
+        const regenBtn = document.getElementById('assisted-regen-btn');
+
+        if (badgeEl) {
+            if (rem > 0) {
+                badgeEl.textContent = `Wait ${rem}s`;
+                badgeEl.className = 'px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold bg-amber-500/20 text-amber-800 dark:text-amber-200 border border-amber-500/40 uppercase tracking-wider whitespace-nowrap shrink-0 tabular-nums';
+            } else {
+                badgeEl.textContent = 'Beta';
+                badgeEl.className = 'px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35 uppercase tracking-wider whitespace-nowrap shrink-0 tabular-nums';
+            }
+        }
+
+        if (pillEl) {
+            if (rem > 0) {
+                pillEl.textContent = `Wait ${rem}s`;
+                pillEl.classList.remove('hidden');
+            } else {
+                pillEl.classList.add('hidden');
+            }
+        }
+
+        if (bannerEl) {
+            if (rem > 0) {
+                bannerEl.classList.remove('hidden');
+                if (labelEl) labelEl.textContent = `Cooldown: ${rem}s`;
+                if (barEl) {
+                    const denom = Math.max(assistedCdState.cooldownTotalSec || rem, 1);
+                    const pct = Math.max(0, Math.min(100, (rem / denom) * 100));
+                    barEl.style.width = `${pct}%`;
+                }
+            } else {
+                bannerEl.classList.add('hidden');
+            }
+        }
+
+        if (regenBtn) {
+            if (rem > 0) {
+                regenBtn.disabled = true;
+                regenBtn.classList.add('opacity-55', 'cursor-not-allowed');
+                regenBtn.innerHTML = `<span class="material-symbols-outlined text-[13px]">hourglass_top</span><span class="tabular-nums whitespace-nowrap">Wait ${rem}s</span>`;
+            } else if (!regenBtn.dataset.generating) {
+                regenBtn.disabled = false;
+                regenBtn.classList.remove('opacity-55', 'cursor-not-allowed');
+                regenBtn.innerHTML = '<span class="material-symbols-outlined text-[13px]">refresh</span><span>Regenerate</span>';
+            }
+        }
+    }
+
+    async function syncAssistedCdFromServer() {
+        try {
+            const res = await fetch('/api/assisted_apply/cooldown', { headers: { 'Accept': 'application/json' } });
+            if (res.ok) {
+                const data = await res.json();
+                applyAssistedCdFromServer(data);
+            }
+        } catch (_) {}
+    }
+
+    loadAssistedCdCache();
+    renderAssistedCdUI();
+    syncAssistedCdFromServer();
+    if (window._jobsnapAssistedCdInterval) clearInterval(window._jobsnapAssistedCdInterval);
+    window._jobsnapAssistedCdInterval = setInterval(() => {
+        if (assistedCdState.cooldownUntilMs > 0 && getAssistedCdRemainingSec() <= 0) {
+            assistedCdState.cooldownUntilMs = 0;
+            saveAssistedCdCache();
+        }
+        renderAssistedCdUI();
+    }, 500);
+
     window.copyAssistedText = function (value, btnEl) {
         const text = String(value || '');
         if (!text) return;
@@ -1507,18 +1656,44 @@ html.dark #job-details-page #btn-applied-state {
             feedback.textContent = '';
         }
 
+        // If global per-user Beta cooldown is already active (even on a different job post), show cooldown immediately
+        const activeRem = getAssistedCdRemainingSec();
+        if (activeRem > 0) {
+            if (loading) loading.classList.add('hidden');
+            if (!regenerate && body) body.classList.add('hidden');
+            renderAssistedCdUI();
+            return;
+        }
+
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 12000);
         try {
             const res = await fetch(`/assisted_apply/${jobId}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-                body: JSON.stringify({ regenerate })
+                body: JSON.stringify({ regenerate }),
+                signal: controller.signal
             });
-            const data = await res.json();
+            clearTimeout(timeoutId);
+            const rawText = await res.text();
+            let data = {};
+            try {
+                data = rawText ? JSON.parse(rawText) : {};
+            } catch (_) {
+                data = { status: 'error', message: `Unexpected server response (HTTP ${res.status}). Please refresh or apply directly.` };
+            }
             if (loading) loading.classList.add('hidden');
+
+            if (res.status === 429 || data.status === 'cooldown') {
+                applyAssistedCdFromServer(data);
+                if (!regenerate && body) body.classList.add('hidden');
+                return;
+            }
 
             if (res.ok && data.status === 'ready') {
                 renderAssistedKit(data);
                 if (body) body.classList.remove('hidden');
+                applyAssistedCdFromServer(data);
             } else {
                 if (feedback) {
                     feedback.className = 'text-[12px] p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 border border-rose-300 dark:border-rose-800 space-y-1';
@@ -1527,10 +1702,14 @@ html.dark #job-details-page #btn-applied-state {
                 }
             }
         } catch (e) {
+            clearTimeout(timeoutId);
             if (loading) loading.classList.add('hidden');
+            const isTimeout = e && e.name === 'AbortError';
             if (feedback) {
                 feedback.className = 'text-[12px] p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 border border-rose-300 dark:border-rose-800 space-y-1';
-                feedback.innerHTML = '<div class="font-bold flex items-center gap-1.5"><span class="material-symbols-outlined text-[16px]">wifi_off</span> Network Error</div><div>Could not load your application kit. You can still use Open Application Portal below.</div>';
+                feedback.innerHTML = isTimeout
+                    ? '<div class="font-bold flex items-center gap-1.5"><span class="material-symbols-outlined text-[16px]">schedule</span> Request Timed Out</div><div>The AI copilot took too long to respond. Click Regenerate to retry or use Open Application Portal below.</div>'
+                    : '<div class="font-bold flex items-center gap-1.5"><span class="material-symbols-outlined text-[16px]">wifi_off</span> Network Error</div><div>Could not load your application kit. You can still use Open Application Portal below.</div>';
                 feedback.classList.remove('hidden');
             }
         }

@@ -3,6 +3,7 @@ import base64
 import concurrent.futures
 import csv
 import datetime
+import difflib
 import hashlib
 import hmac
 import html
@@ -47,6 +48,15 @@ import gevent.monkey
 import pandas as pd
 import requests
 from requests.adapters import HTTPAdapter
+try:
+    from jobspy import scrape_jobs as jobspy_scrape_jobs
+except ImportError:
+    jobspy_scrape_jobs = None
+try:
+    from rapidfuzz import fuzz as rf_fuzz, process as rf_process
+except ImportError:
+    rf_fuzz = None
+    rf_process = None
 import schedule
 from sqlalchemy import inspect
 from bs4 import BeautifulSoup
@@ -167,12 +177,17 @@ LINKEDIN_DETAIL_MAX_WORKERS = int(os.environ.get('LINKEDIN_DETAIL_MAX_WORKERS', 
 INTERNSHALA_DETAIL_MAX_WORKERS = int(os.environ.get('INTERNSHALA_DETAIL_MAX_WORKERS', '8'))
 SCRAPE_CACHE_TTL_SECONDS = int(os.environ.get('SCRAPE_CACHE_TTL_SECONDS', '300'))
 SCRAPE_CACHE_MAX_ENTRIES = 50
-_SCRAPE_CACHE: Dict[Tuple[str, str, str, str], Tuple[float, List[Dict[str, Any]]]] = {}
+_SCRAPE_CACHE: Dict[Tuple[str, str, str, str, str, str], Tuple[float, List[Dict[str, Any]]]] = {}
 _SCRAPE_CACHE_LOCK = threading.Lock()
 
 
 def _get_cached_scrape_results(
-    source: str, term: str, location: Optional[str], scan_mode: str
+    source: str,
+    term: str,
+    location: Optional[str],
+    scan_mode: str,
+    experience: Optional[str] = '',
+    job_type: Optional[str] = '',
 ) -> Optional[List[Dict[str, Any]]]:
     """Return shallow-copied raw job dicts from the short-TTL scrape cache if fresh."""
     if SCRAPE_CACHE_TTL_SECONDS <= 0:
@@ -182,6 +197,8 @@ def _get_cached_scrape_results(
         (term or '').strip().lower(),
         (location or '').strip().lower(),
         (scan_mode or 'fast').strip().lower(),
+        (experience or '').strip().lower(),
+        (job_type or '').strip().lower(),
     )
     now = time.monotonic()
     with _SCRAPE_CACHE_LOCK:
@@ -196,7 +213,13 @@ def _get_cached_scrape_results(
 
 
 def _set_cached_scrape_results(
-    source: str, term: str, location: Optional[str], scan_mode: str, items: List[Dict[str, Any]]
+    source: str,
+    term: str,
+    location: Optional[str],
+    scan_mode: str,
+    items: List[Dict[str, Any]],
+    experience: Optional[str] = '',
+    job_type: Optional[str] = '',
 ) -> None:
     """Store raw job dicts in the bounded short-TTL scrape cache."""
     if SCRAPE_CACHE_TTL_SECONDS <= 0 or not items:
@@ -206,6 +229,8 @@ def _set_cached_scrape_results(
         (term or '').strip().lower(),
         (location or '').strip().lower(),
         (scan_mode or 'fast').strip().lower(),
+        (experience or '').strip().lower(),
+        (job_type or '').strip().lower(),
     )
     now = time.monotonic()
     with _SCRAPE_CACHE_LOCK:
@@ -569,9 +594,12 @@ def _set_local_task_result(task_id: str, state: str, info: Optional[Dict[str, An
 
 
 _SCRAPE_COOLDOWN_LOCK = threading.Lock()
-SCRAPE_FIRST_COOLDOWN_SECONDS = 15
-SCRAPE_SUBSEQUENT_COOLDOWN_SECONDS = 30
-SCRAPE_ACTIVE_STALE_SECONDS = 180
+SCRAPE_FIRST_COOLDOWN_SECONDS = 120
+SCRAPE_SUBSEQUENT_COOLDOWN_SECONDS = 180
+SCRAPE_ACTIVE_STALE_SECONDS = 240
+
+_ASSISTED_APPLY_COOLDOWN_LOCK = threading.Lock()
+ASSISTED_APPLY_COOLDOWN_SECONDS = 300
 
 
 def _get_local_task_result(task_id: str) -> Optional[Dict[str, Any]]:
@@ -1758,6 +1786,22 @@ class JobDatabase:
             )
         ''')
 
+        # --- Per-User Job Pipeline Statuses (for shared / recruiter-posted jobs) ---
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS user_job_statuses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                job_id INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                notes TEXT DEFAULT '',
+                applied BOOLEAN DEFAULT FALSE,
+                updated_at TEXT NOT NULL,
+                UNIQUE(user_id, job_id),
+                FOREIGN KEY(user_id) REFERENCES users(id),
+                FOREIGN KEY(job_id) REFERENCES jobs(id)
+            )
+        ''')
+
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS companies (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1886,6 +1930,19 @@ class JobDatabase:
             )
         ''')
 
+        # --- Per-User Global Assisted Apply Copilot (Beta) Cooldown State ---
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS user_assisted_apply_cooldowns (
+                user_id INTEGER PRIMARY KEY,
+                usage_count INTEGER NOT NULL DEFAULT 0,
+                last_job_id INTEGER DEFAULT 0,
+                cooldown_until REAL DEFAULT 0,
+                cooldown_seconds INTEGER DEFAULT 0,
+                updated_at REAL DEFAULT 0,
+                FOREIGN KEY(user_id) REFERENCES users(id)
+            )
+        ''')
+
         # --- Beta Bug Reports Table (Snapy Quick Bug Reporter) ---
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS bug_reports (
@@ -1914,8 +1971,29 @@ class JobDatabase:
 
     @staticmethod
     def _compute_next_cooldown_seconds(completed_count: int) -> int:
-        """1st completed scrape -> 15s cooldown; 2nd, 3rd, ... -> 30s cooldown."""
+        """1st completed scrape -> 120s cooldown; 2nd, 3rd, ... -> 180s cooldown."""
         return SCRAPE_FIRST_COOLDOWN_SECONDS if int(completed_count or 0) <= 0 else SCRAPE_SUBSEQUENT_COOLDOWN_SECONDS
+
+    @staticmethod
+    def _is_admin_user_id(cursor, user_id: int) -> bool:
+        """Return True if user_id belongs to an admin account (exempt from scraper cooldown)."""
+        try:
+            cursor.execute("SELECT username, role FROM users WHERE id = ?", (user_id,))
+            row = cursor.fetchone()
+            if not row:
+                return False
+            username = str(row[0] or '').strip().casefold()
+            role = str(row[1] or '').strip().lower()
+            if role == 'admin':
+                return True
+            admins = {
+                u.strip().casefold()
+                for u in os.environ.get('ADMIN_USERNAMES', '').split(',')
+                if u.strip()
+            }
+            return bool(username and username in admins)
+        except Exception:
+            return False
 
     def _read_scrape_cooldown_row(self, cursor, user_id: int) -> Optional[Dict[str, Any]]:
         cursor.execute(
@@ -2045,6 +2123,7 @@ class JobDatabase:
             conn = connect_database(self.db_path, timeout=10)
             try:
                 cursor = conn.cursor()
+                is_admin = self._is_admin_user_id(cursor, user_id)
                 row = self._read_scrape_cooldown_row(cursor, user_id)
                 status, stale_cleared = self._evaluate_scrape_status(row, ts)
                 if stale_cleared and row is not None:
@@ -2059,6 +2138,15 @@ class JobDatabase:
                         updated_at=ts,
                     )
                     conn.commit()
+                if is_admin:
+                    status.update({
+                        'cooldown_remaining': 0,
+                        'cooldown_seconds': 0,
+                        'cooldown_until': 0.0,
+                        'next_cooldown_seconds': 0,
+                        'can_scrape': not status['active'],
+                        'is_admin_exempt': True,
+                    })
                 return status
             finally:
                 conn.close()
@@ -2069,6 +2157,7 @@ class JobDatabase:
             conn = connect_database(self.db_path, timeout=10)
             try:
                 cursor = conn.cursor()
+                is_admin = self._is_admin_user_id(cursor, user_id)
                 row = self._read_scrape_cooldown_row(cursor, user_id)
                 status, _ = self._evaluate_scrape_status(row, ts)
                 if status['active']:
@@ -2077,7 +2166,7 @@ class JobDatabase:
                         'reason': 'active',
                         'error': 'A job search is already running. Please wait for it to finish.',
                     }
-                if status['cooldown_remaining'] > 0:
+                if not is_admin and status['cooldown_remaining'] > 0:
                     rem = status['cooldown_remaining']
                     return False, {
                         **status,
@@ -2086,7 +2175,7 @@ class JobDatabase:
                     }
 
                 completed_count = row['completed_count'] if row else 0
-                last_cd = row['last_cooldown_seconds'] if row else 0
+                last_cd = 0 if is_admin else (row['last_cooldown_seconds'] if row else 0)
                 self._upsert_scrape_cooldown_row(
                     cursor,
                     user_id=user_id,
@@ -2105,8 +2194,9 @@ class JobDatabase:
                     'cooldown_seconds': 0,
                     'cooldown_until': 0.0,
                     'completed_count': completed_count,
-                    'next_cooldown_seconds': self._compute_next_cooldown_seconds(completed_count),
+                    'next_cooldown_seconds': 0 if is_admin else self._compute_next_cooldown_seconds(completed_count),
                     'can_scrape': False,
+                    'is_admin_exempt': is_admin,
                 }
             finally:
                 conn.close()
@@ -2132,15 +2222,20 @@ class JobDatabase:
             conn = connect_database(self.db_path, timeout=10)
             try:
                 cursor = conn.cursor()
+                is_admin = self._is_admin_user_id(cursor, user_id)
                 row = self._read_scrape_cooldown_row(cursor, user_id)
                 prev_count = row['completed_count'] if row else 0
                 new_count = prev_count + 1
-                cooldown_seconds = (
-                    SCRAPE_FIRST_COOLDOWN_SECONDS
-                    if new_count == 1
-                    else SCRAPE_SUBSEQUENT_COOLDOWN_SECONDS
-                )
-                cooldown_until = ts + cooldown_seconds
+                if is_admin:
+                    cooldown_seconds = 0
+                    cooldown_until = 0.0
+                else:
+                    cooldown_seconds = (
+                        SCRAPE_FIRST_COOLDOWN_SECONDS
+                        if new_count == 1
+                        else SCRAPE_SUBSEQUENT_COOLDOWN_SECONDS
+                    )
+                    cooldown_until = ts + cooldown_seconds
                 self._upsert_scrape_cooldown_row(
                     cursor,
                     user_id=user_id,
@@ -2159,8 +2254,9 @@ class JobDatabase:
                     'cooldown_seconds': cooldown_seconds,
                     'cooldown_until': cooldown_until,
                     'completed_count': new_count,
-                    'next_cooldown_seconds': self._compute_next_cooldown_seconds(new_count),
-                    'can_scrape': False,
+                    'next_cooldown_seconds': 0 if is_admin else self._compute_next_cooldown_seconds(new_count),
+                    'can_scrape': is_admin,
+                    'is_admin_exempt': is_admin,
                 }
             finally:
                 conn.close()
@@ -2183,6 +2279,96 @@ class JobDatabase:
                         updated_at=time.time(),
                     )
                     conn.commit()
+            finally:
+                conn.close()
+
+    def get_assisted_apply_cooldown_status(self, user_id: int, now: Optional[float] = None) -> Dict[str, Any]:
+        """Return global per-user Assisted Apply Copilot (Beta) cooldown status across all job posts."""
+        ts = time.time() if now is None else float(now)
+        with _ASSISTED_APPLY_COOLDOWN_LOCK:
+            conn = connect_database(self.db_path, timeout=10)
+            try:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """
+                    SELECT usage_count, last_job_id, cooldown_until, cooldown_seconds
+                    FROM user_assisted_apply_cooldowns
+                    WHERE user_id = ?
+                    """,
+                    (user_id,),
+                )
+                row = cursor.fetchone()
+                if not row:
+                    return {
+                        'can_generate': True,
+                        'cooldown_remaining': 0,
+                        'cooldown_seconds': ASSISTED_APPLY_COOLDOWN_SECONDS,
+                        'cooldown_until': 0.0,
+                        'last_job_id': 0,
+                        'usage_count': 0,
+                        'beta': True,
+                    }
+                usage_count = int(row[0] or 0)
+                last_job_id = int(row[1] or 0)
+                cooldown_until = float(row[2] or 0.0)
+                cooldown_seconds = int(row[3] or ASSISTED_APPLY_COOLDOWN_SECONDS)
+                rem_float = cooldown_until - ts
+                rem = int(math.ceil(rem_float)) if rem_float > 0 else 0
+                return {
+                    'can_generate': rem <= 0,
+                    'cooldown_remaining': rem,
+                    'cooldown_seconds': cooldown_seconds if rem > 0 else ASSISTED_APPLY_COOLDOWN_SECONDS,
+                    'cooldown_until': cooldown_until if rem > 0 else 0.0,
+                    'last_job_id': last_job_id,
+                    'usage_count': usage_count,
+                    'beta': True,
+                }
+            finally:
+                conn.close()
+
+    def record_assisted_apply_usage(self, user_id: int, job_id: int, now: Optional[float] = None) -> Dict[str, Any]:
+        """Start the global per-user Assisted Apply Copilot cooldown (applies across all job posts)."""
+        ts = time.time() if now is None else float(now)
+        cd_sec = ASSISTED_APPLY_COOLDOWN_SECONDS
+        cd_until = ts + cd_sec
+        with _ASSISTED_APPLY_COOLDOWN_LOCK:
+            conn = connect_database(self.db_path, timeout=10)
+            try:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT usage_count FROM user_assisted_apply_cooldowns WHERE user_id = ?",
+                    (user_id,),
+                )
+                existing = cursor.fetchone()
+                new_count = (int(existing[0] or 0) if existing else 0) + 1
+                if existing is not None:
+                    cursor.execute(
+                        """
+                        UPDATE user_assisted_apply_cooldowns
+                        SET usage_count = ?, last_job_id = ?, cooldown_until = ?, cooldown_seconds = ?, updated_at = ?
+                        WHERE user_id = ?
+                        """,
+                        (new_count, int(job_id or 0), cd_until, cd_sec, ts, user_id),
+                    )
+                else:
+                    cursor.execute(
+                        """
+                        INSERT INTO user_assisted_apply_cooldowns
+                        (user_id, usage_count, last_job_id, cooldown_until, cooldown_seconds, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (user_id, new_count, int(job_id or 0), cd_until, cd_sec, ts),
+                    )
+                conn.commit()
+                return {
+                    'can_generate': False,
+                    'cooldown_remaining': cd_sec,
+                    'cooldown_seconds': cd_sec,
+                    'cooldown_until': cd_until,
+                    'last_job_id': int(job_id or 0),
+                    'usage_count': new_count,
+                    'beta': True,
+                }
             finally:
                 conn.close()
 
@@ -2992,11 +3178,13 @@ class JobDatabase:
                 params.extend([search_pattern, search_pattern, search_pattern, search_pattern, search_pattern, search_pattern, search_pattern, search_pattern])
 
         if status_filter and status_filter != 'all':
+            effective_status_expr = "COALESCE((SELECT ujs.status FROM user_job_statuses ujs WHERE ujs.job_id = jobs.id AND ujs.user_id = ?), status)"
             if status_filter == 'pipeline':
-                query += " AND status IN ('applied', 'interview')"
+                query += f" AND {effective_status_expr} IN ('applied', 'interview')"
+                params.append(user_id)
             else:
-                query += " AND status = ?"
-                params.append(status_filter)
+                query += f" AND {effective_status_expr} = ?"
+                params.extend([user_id, status_filter])
 
         if location_filter and location_filter.strip():
             loc_clean = location_filter.strip()
@@ -3054,6 +3242,21 @@ class JobDatabase:
         except Exception as e:
             logger.warning(f"Could not fetch user job_applications in get_jobs_for_user: {e}")
 
+        user_status_map = {}
+        try:
+            cursor.execute(
+                "SELECT job_id, status, notes, applied FROM user_job_statuses WHERE user_id = ?",
+                (user_id,)
+            )
+            for row in cursor.fetchall():
+                user_status_map[row[0]] = {
+                    'status': row[1],
+                    'notes': row[2],
+                    'applied': bool(row[3]),
+                }
+        except Exception as e:
+            logger.warning(f"Could not fetch user_job_statuses in get_jobs_for_user: {e}")
+
         for j in jobs:
             jid = j.get('id')
             is_native = bool(j.get('posted_by_recruiter_id') or j.get('source') == 'Recruiter')
@@ -3064,6 +3267,12 @@ class JobDatabase:
                 j['applied'] = 1
             else:
                 j['has_applied_via_jobsnap'] = False
+
+            if jid in user_status_map:
+                override = user_status_map[jid]
+                j['status'] = override['status']
+                j['notes'] = override['notes']
+                j['applied'] = 1 if (override['applied'] or jid in applied_map) else 0
 
             try:
                 j['relevance_score'] = min(max(float(j.get('relevance_score') or 0.0), 0.0), 100.0)
@@ -3159,7 +3368,7 @@ class JobDatabase:
         return None
 
     def update_job_status_and_notes(self, job_id: int, user_id: int, status: str, notes: str) -> bool:
-        """Updates the application status and notes for a job owned by user_id (never hijacks ownership)."""
+        """Updates application status and notes for an owned job, or stores a per-user override for shared/recruiter posts."""
         conn = connect_database(self.db_path, timeout=10)
         cursor = conn.cursor()
         try:
@@ -3167,10 +3376,36 @@ class JobDatabase:
             cursor.execute('''
                 UPDATE jobs
                 SET status = ?, notes = ?, applied = ?
-                WHERE id = ? AND (user_id = ? OR posted_by_recruiter_id = ? OR user_id IS NULL)
+                WHERE id = ? AND (user_id = ? OR posted_by_recruiter_id = ?)
             ''', (status, notes, applied_val, job_id, user_id, user_id))
+            if cursor.rowcount > 0:
+                conn.commit()
+                return True
+
+            # Allow seekers to track personal status/notes on visible shared or active native recruiter posts
+            # without mutating the shared listing or granting access to other users' private jobs.
+            cursor.execute('''
+                SELECT id FROM jobs
+                WHERE id = ?
+                  AND (
+                      user_id IS NULL
+                      OR (posted_by_recruiter_id IS NOT NULL AND COALESCE(LOWER(status), '') NOT IN ('archived', 'closed'))
+                  )
+            ''', (job_id,))
+            if cursor.fetchone() is None:
+                return False
+
+            cursor.execute('''
+                INSERT INTO user_job_statuses (user_id, job_id, status, notes, applied, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, job_id) DO UPDATE SET
+                    status = excluded.status,
+                    notes = excluded.notes,
+                    applied = excluded.applied,
+                    updated_at = excluded.updated_at
+            ''', (user_id, job_id, status, notes, applied_val, datetime.datetime.now().isoformat()))
             conn.commit()
-            return cursor.rowcount > 0
+            return True
         except Exception as e:
             logger.error(f"Error updating job status/notes for job {job_id}, user {user_id}: {e}")
             return False
@@ -3261,7 +3496,21 @@ class JobDatabase:
 
         try:
             scope_clause = self._user_scope_clause(cursor, user_id)
-            cursor.execute(f"SELECT status, COUNT(*) FROM jobs WHERE {scope_clause} AND status IS NOT NULL GROUP BY status", (user_id,))
+            cursor.execute(
+                f"""
+                SELECT eff_status, COUNT(*) FROM (
+                    SELECT COALESCE(
+                        (SELECT ujs.status FROM user_job_statuses ujs WHERE ujs.job_id = jobs.id AND ujs.user_id = ?),
+                        status
+                    ) AS eff_status
+                    FROM jobs
+                    WHERE {scope_clause}
+                ) AS scoped_statuses
+                WHERE eff_status IS NOT NULL
+                GROUP BY eff_status
+                """,
+                (user_id, user_id),
+            )
             rows = cursor.fetchall()
             for status, count in rows:
                 if status in status_counts:
@@ -4978,8 +5227,11 @@ class EnhancedJobScraper:
                  experience: Optional[str], job_type: Optional[str], user_id: int, task=None, scan_mode: str = 'fast'):
         self.search_terms = search_terms
         self.location = location
+        self.locations = self._parse_locations(location)
         self.experience = experience
         self.job_type = job_type
+        self.normalized_job_type = self._normalize_job_type(job_type)
+        self.user_exp_range = self._parse_user_experience(experience)
         self.user_id = user_id
         self.task = task
         self.scan_mode = scan_mode
@@ -5011,10 +5263,46 @@ class EnhancedJobScraper:
             self.max_results = 25
             logger.info("[ScanMode] Fast scan enabled: high-speed scraping with connection pooling")
         
-        # Placeholder for common skills/tools/soft skills (can be expanded)
-        self.common_skills = ['python', 'java', 'javascript', 'react', 'angular', 'vue', 'nodejs', 'express', 'django', 'flask', 'sql', 'nosql', 'mongodb', 'postgresql', 'mysql', 'aws', 'azure', 'gcp', 'docker', 'kubernetes', 'git', 'github', 'gitlab', 'jenkins', 'ci/cd', 'agile', 'scrum', 'rest api', 'graphql', 'html', 'css', 'redux', 'typescript', 'webpack', 'babel', 'selenium', 'jira', 'confluence', 'tableau', 'power bi', 'excel', 'gcp', 'azure', 'terraform', 'ansible', 'puppet', 'chef', 'splunk', 'elk stack', 'grafana', 'prometheus']
-        self.soft_skills = ['communication', 'teamwork', 'problem-solving', 'leadership', 'adaptability', 'time management', 'critical thinking', 'creativity', 'interpersonal', 'collaboration', 'attention to detail', 'analytical']
-        self.tools_platforms = ['jira', 'trello', 'asana', 'slack', 'microsoft teams', 'zoom', 'google workspace', 'salesforce', 'zendesk', 'servicenow', 'github actions', 'jenkins', 'gitlab ci']
+        # Expanded modern industry skills, frameworks, tools, and soft skills taxonomy
+        self.common_skills = [
+            # Frontend & Mobile
+            'react', 'react.js', 'reactjs', 'next.js', 'nextjs', 'react native', 'typescript', 'javascript',
+            'tailwind css', 'tailwindcss', 'vite', 'redux', 'zustand', 'react query', 'tanstack query',
+            'vue', 'vue.js', 'nuxt', 'angular', 'svelte', 'webpack', 'babel', 'storybook', 'html', 'html5',
+            'css', 'css3', 'sass', 'scss', 'material ui', 'mui', 'shadcn', 'bootstrap', 'webpack',
+            'flutter', 'dart', 'swift', 'kotlin', 'ios', 'android', 'jest', 'vitest', 'playwright', 'cypress',
+            'testing library', 'pwa', 'webgl', 'three.js',
+            # Backend & APIs
+            'node.js', 'nodejs', 'express', 'nestjs', 'python', 'fastapi', 'django', 'flask', 'java',
+            'spring boot', 'spring', 'go', 'golang', 'rust', 'c++', 'c#', '.net', 'asp.net', 'php', 'laravel',
+            'ruby', 'ruby on rails', 'graphql', 'rest api', 'restful', 'microservices', 'grpc', 'websockets',
+            'prisma', 'drizzle', 'sequelize', 'sqlalchemy', 'celery', 'rabbitmq', 'kafka',
+            # Databases & Storage
+            'sql', 'nosql', 'postgresql', 'postgres', 'mysql', 'mongodb', 'redis', 'elasticsearch',
+            'dynamodb', 'cassandra', 'sqlite', 'supabase', 'firebase', 'bigquery', 'snowflake', 'clickhouse',
+            # Cloud & DevOps
+            'aws', 'azure', 'gcp', 'docker', 'kubernetes', 'k8s', 'terraform', 'ansible', 'helm',
+            'linux', 'nginx', 'ci/cd', 'github actions', 'gitlab ci', 'jenkins', 'argo cd', 'prometheus',
+            'grafana', 'datadog', 'splunk', 'elk stack', 'cloudflare', 'vercel', 'heroku', 'git', 'github', 'gitlab',
+            # AI / ML / Data
+            'machine learning', 'deep learning', 'nlp', 'llm', 'rag', 'langchain', 'llamaindex', 'openai',
+            'pytorch', 'tensorflow', 'scikit-learn', 'hugging face', 'pandas', 'numpy', 'spark', 'pyspark',
+            'airflow', 'dbt', 'databricks', 'tableau', 'power bi', 'excel', 'data engineering', 'mlops',
+            # QA / Security / Product
+            'selenium', 'appium', 'postman', 'oauth', 'jwt', 'agile', 'scrum', 'system design',
+        ]
+        self.soft_skills = [
+            'communication', 'teamwork', 'problem-solving', 'problem solving', 'leadership', 'adaptability',
+            'time management', 'critical thinking', 'creativity', 'interpersonal', 'collaboration',
+            'attention to detail', 'analytical', 'ownership', 'mentoring', 'stakeholder management',
+            'self-motivated', 'cross-functional',
+        ]
+        self.tools_platforms = [
+            'jira', 'trello', 'asana', 'linear', 'notion', 'slack', 'microsoft teams', 'zoom',
+            'google workspace', 'figma', 'miro', 'postman', 'swagger', 'datadog', 'sentry',
+            'salesforce', 'zendesk', 'servicenow', 'github actions', 'jenkins', 'gitlab ci', 'confluence',
+            'vs code', 'docker', 'vercel', 'netlify', 'supabase', 'stripe', 'hubspot',
+        ]
         
         self.selenium_driver = None
 
@@ -5087,15 +5375,316 @@ class EnhancedJobScraper:
             logger.warning(f"No elements found within {timeout}s: {by}={value}")
             return []
             
+    _CANONICAL_CITIES: Dict[str, str] = {
+        # India
+        'bengaluru': 'Bengaluru', 'bangalore': 'Bengaluru', 'banglore': 'Bengaluru', 'bengalore': 'Bengaluru', 'blr': 'Bengaluru',
+        'delhi': 'Delhi', 'new delhi': 'Delhi', 'deli': 'Delhi', 'ncr': 'Delhi NCR', 'delhi ncr': 'Delhi NCR',
+        'mumbai': 'Mumbai', 'mumbay': 'Mumbai', 'bombay': 'Mumbai', 'navi mumbai': 'Mumbai', 'thane': 'Mumbai',
+        'hyderabad': 'Hyderabad', 'hydrabad': 'Hyderabad', 'hyd': 'Hyderabad', 'secunderabad': 'Hyderabad', 'cyberabad': 'Hyderabad',
+        'pune': 'Pune', 'puna': 'Pune', 'poona': 'Pune',
+        'chennai': 'Chennai', 'chenai': 'Chennai', 'madras': 'Chennai',
+        'gurugram': 'Gurugram', 'gurgaon': 'Gurugram', 'gurgoan': 'Gurugram',
+        'noida': 'Noida', 'greater noida': 'Noida',
+        'kolkata': 'Kolkata', 'kalkata': 'Kolkata', 'calcutta': 'Kolkata',
+        'ahmedabad': 'Ahmedabad', 'ahmadabad': 'Ahmedabad',
+        'jaipur': 'Jaipur', 'chandigarh': 'Chandigarh', 'indore': 'Indore',
+        'kochi': 'Kochi', 'cochin': 'Kochi', 'coimbatore': 'Coimbatore',
+        'thiruvananthapuram': 'Thiruvananthapuram', 'trivandrum': 'Thiruvananthapuram',
+        'lucknow': 'Lucknow', 'bhubaneswar': 'Bhubaneswar', 'nagpur': 'Nagpur',
+        'surat': 'Surat', 'vadodara': 'Vadodara', 'visakhapatnam': 'Visakhapatnam', 'vizag': 'Visakhapatnam',
+        'india': 'India',
+        # Remote
+        'remote': 'Remote', 'wfh': 'Remote', 'work from home': 'Remote', 'online': 'Remote',
+        # Global tech hubs
+        'new york': 'New York', 'nyc': 'New York', 'san francisco': 'San Francisco', 'sf': 'San Francisco',
+        'seattle': 'Seattle', 'austin': 'Austin', 'boston': 'Boston', 'chicago': 'Chicago',
+        'los angeles': 'Los Angeles', 'london': 'London', 'toronto': 'Toronto', 'vancouver': 'Vancouver',
+        'berlin': 'Berlin', 'amsterdam': 'Amsterdam', 'singapore': 'Singapore', 'dubai': 'Dubai',
+        'sydney': 'Sydney', 'melbourne': 'Melbourne', 'dublin': 'Dublin', 'paris': 'Paris',
+    }
+
+    _INDIAN_CITIES = {
+        'bengaluru', 'delhi', 'delhi ncr', 'mumbai', 'hyderabad', 'pune', 'chennai',
+        'gurugram', 'noida', 'kolkata', 'ahmedabad', 'jaipur', 'chandigarh', 'indore',
+        'kochi', 'coimbatore', 'thiruvananthapuram', 'lucknow', 'bhubaneswar', 'nagpur',
+        'surat', 'vadodara', 'visakhapatnam', 'india',
+    }
+
+    @classmethod
+    def _normalize_city_name(cls, raw_city: str) -> str:
+        """Normalize city names and auto-correct common typos (e.g. 'banglore' -> 'Bengaluru')."""
+        cleaned = re.sub(r'\s+', ' ', (raw_city or '')).strip()
+        if not cleaned:
+            return ''
+        low = cleaned.lower()
+        if low in cls._CANONICAL_CITIES:
+            return cls._CANONICAL_CITIES[low]
+        # Fuzzy match against canonical keys using RapidFuzz (or difflib fallback)
+        keys = list(cls._CANONICAL_CITIES.keys())
+        if len(low) >= 4:
+            if rf_process is not None and rf_fuzz is not None:
+                best = rf_process.extractOne(low, keys, scorer=rf_fuzz.ratio, score_cutoff=80)
+                if best:
+                    return cls._CANONICAL_CITIES[best[0]]
+            else:
+                matches = difflib.get_close_matches(low, keys, n=1, cutoff=0.80)
+                if matches:
+                    return cls._CANONICAL_CITIES[matches[0]]
+        return cleaned
+
+    @classmethod
+    def _infer_country_for_city(cls, city: Optional[str]) -> str:
+        """Infer Indeed/JobSpy country string from a city name."""
+        low = (city or '').strip().lower()
+        if not low or low == 'remote':
+            return 'India'
+        if low in cls._INDIAN_CITIES:
+            return 'India'
+        country_map = {
+            'london': 'UK', 'manchester': 'UK', 'dublin': 'Ireland',
+            'toronto': 'Canada', 'vancouver': 'Canada', 'montreal': 'Canada',
+            'berlin': 'Germany', 'munich': 'Germany', 'amsterdam': 'Netherlands',
+            'paris': 'France', 'singapore': 'Singapore', 'dubai': 'United Arab Emirates',
+            'sydney': 'Australia', 'melbourne': 'Australia',
+        }
+        return country_map.get(low, 'USA')
+
+    @classmethod
+    def _parse_locations(cls, location_str: Optional[str]) -> List[str]:
+        """Split a multi-city location string (e.g. 'Delhi, banglore') into canonical, typo-corrected cities."""
+        if not location_str:
+            return []
+        raw_parts = re.split(r'[,;|/]+', str(location_str))
+        seen = set()
+        cities: List[str] = []
+        for part in raw_parts:
+            cleaned = re.sub(r'\s+', ' ', part).strip()
+            if not cleaned:
+                continue
+            low = cleaned.lower()
+            if low in ('all', 'any', 'anywhere', 'all locations'):
+                continue
+            canonical = cls._normalize_city_name(cleaned)
+            canon_low = canonical.lower()
+            if canon_low not in seen:
+                seen.add(canon_low)
+                cities.append(canonical)
+            if len(cities) >= 5:
+                break
+        return cities
+
+    @staticmethod
+    def _location_tokens(city: str) -> List[str]:
+        """Return lowercase aliases for common cities/remote terms for flexible matching."""
+        low = (city or '').strip().lower()
+        if not low:
+            return []
+        aliases = {
+            'remote': ['remote', 'work from home', 'wfh', 'anywhere', 'online'],
+            'wfh': ['remote', 'work from home', 'wfh', 'online'],
+            'work from home': ['remote', 'work from home', 'wfh', 'online'],
+            'bengaluru': ['bengaluru', 'bangalore', 'blr'],
+            'bangalore': ['bengaluru', 'bangalore', 'blr'],
+            'mumbai': ['mumbai', 'bombay', 'navi mumbai', 'thane'],
+            'bombay': ['mumbai', 'bombay', 'navi mumbai'],
+            'hyderabad': ['hyderabad', 'secunderabad', 'cyberabad', 'hyd'],
+            'delhi': ['delhi', 'new delhi', 'delhi ncr', 'ncr', 'gurugram', 'gurgaon', 'noida'],
+            'new delhi': ['new delhi', 'delhi', 'delhi ncr', 'ncr'],
+            'ncr': ['delhi', 'new delhi', 'ncr', 'gurugram', 'gurgaon', 'noida'],
+            'gurugram': ['gurugram', 'gurgaon', 'delhi ncr', 'ncr'],
+            'gurgaon': ['gurugram', 'gurgaon', 'delhi ncr', 'ncr'],
+            'chennai': ['chennai', 'madras'],
+            'kolkata': ['kolkata', 'calcutta'],
+            'pune': ['pune', 'pimpri'],
+            'nyc': ['new york', 'nyc', 'manhattan', 'brooklyn'],
+            'new york': ['new york', 'nyc', 'manhattan', 'brooklyn'],
+            'sf': ['san francisco', 'sf', 'bay area'],
+            'san francisco': ['san francisco', 'sf', 'bay area'],
+        }
+        return aliases.get(low, [low])
+
+    def _location_matches(self, job_location: str) -> bool:
+        """Return True if job_location matches any requested city in self.locations."""
+        if not self.locations:
+            return True
+        loc_low = (job_location or '').strip().lower()
+        if not loc_low or loc_low == 'n/a':
+            return False
+        for city in self.locations:
+            for token in self._location_tokens(city):
+                if token in loc_low:
+                    return True
+        return False
+
+    @staticmethod
+    def _normalize_job_type(val: Optional[str]) -> str:
+        """Normalize contract/employment format into canonical values."""
+        low = (val or '').strip().lower()
+        if not low or low in ('any', 'any format', 'all', 'n/a', 'not specified'):
+            return ''
+        if any(k in low for k in ('intern', 'trainee', 'apprentice')):
+            return 'internship'
+        if any(k in low for k in ('part-time', 'part time', 'parttime')):
+            return 'part-time'
+        if any(k in low for k in ('contract', 'contractor', 'freelance', 'temporary', 'temp', 'consultant')):
+            return 'contract'
+        if any(k in low for k in ('full-time', 'full time', 'fulltime', 'permanent', 'regular')):
+            return 'full-time'
+        return low
+
+    @classmethod
+    def _infer_job_type(cls, raw_job_type: Optional[str], title: str = '', description: str = '') -> str:
+        """Infer canonical display job type from explicit metadata, title, and description."""
+        norm = cls._normalize_job_type(raw_job_type)
+        title_low = (title or '').lower()
+        desc_low = (description or '').lower()
+        # Title is a very strong signal for internships / part-time / contract
+        if re.search(r'\b(intern|internship|trainee|summer analyst)\b', title_low):
+            return 'Internship'
+        if re.search(r'\b(part[\s-]?time)\b', title_low):
+            return 'Part-time'
+        if re.search(r'\b(contract|contractor|freelance|c2c|w2 contract)\b', title_low):
+            return 'Contract'
+
+        if norm:
+            display_map = {
+                'full-time': 'Full-time',
+                'part-time': 'Part-time',
+                'contract': 'Contract',
+                'internship': 'Internship',
+            }
+            return display_map.get(norm, raw_job_type or 'Full-time')
+
+        if re.search(r'\b(internship|intern role|stipend)\b', desc_low[:600]):
+            return 'Internship'
+        if re.search(r'\b(part[\s-]?time)\b', desc_low[:600]):
+            return 'Part-time'
+        if re.search(r'\b(contractual|contract role|contract position|freelance|independent contractor)\b', desc_low[:600]):
+            return 'Contract'
+        return 'Full-time'
+
+    @classmethod
+    def _parse_user_experience(cls, exp_text: Optional[str]) -> Tuple[Optional[int], Optional[int]]:
+        """Parse user-entered experience input, including bare numbers like '1', '0-2', '3+', or 'fresher'."""
+        if not exp_text:
+            return None, None
+        text = str(exp_text).strip().lower()
+        if not text or text in ('any', 'all', 'n/a'):
+            return None, None
+
+        # Range with or without units: '0-2', '1 - 3 yrs', '2 to 5 years'
+        m_range = re.search(r'(\d+)\s*(?:-|–|to)\s*(\d+)', text)
+        if m_range:
+            lo, hi = int(m_range.group(1)), int(m_range.group(2))
+            return (min(lo, hi), max(lo, hi))
+
+        # Plus format: '2+', '3+ yrs'
+        m_plus = re.search(r'(\d+)\s*\+', text)
+        if m_plus:
+            return (int(m_plus.group(1)), None)
+
+        # Months format: '6 months' -> 0-1 yrs
+        m_months = re.search(r'(\d+)\s*(?:months?|mos?)', text)
+        if m_months:
+            yrs = int(m_months.group(1)) // 12
+            return (yrs, max(1, yrs))
+
+        # Single bare number or number with unit: '1', '0', '3 yrs', '2 years'
+        m_num = re.search(r'\b(\d+)\b', text)
+        if m_num:
+            val = int(m_num.group(1))
+            return (val, val)
+
+        # Seniority keywords
+        if any(k in text for k in ('fresher', 'fresh', 'intern', 'entry', 'junior', 'jr', 'graduate', 'new grad')):
+            return (0, 2)
+        if any(k in text for k in ('mid', 'intermediate', 'associate')):
+            return (2, 5)
+        if any(k in text for k in ('senior', 'sr', 'lead', 'staff', 'principal', 'architect', 'manager', 'director')):
+            return (5, None)
+        return None, None
+
+    def _linkedin_experience_filter(self) -> Optional[str]:
+        """Map user experience range to LinkedIn's f_E query parameter."""
+        min_e, max_e = self.user_exp_range
+        if min_e is None and max_e is None:
+            return None
+        ref = max_e if max_e is not None else min_e
+        if ref is None:
+            return None
+        if ref <= 0:
+            return '1,2'     # Internship + Entry level
+        if ref <= 2:
+            return '2,3'     # Entry level + Associate
+        if ref <= 5:
+            return '3,4'     # Associate + Mid-Senior
+        return '4,5'         # Mid-Senior + Director
+
+    def _linkedin_job_type_filter(self) -> Optional[str]:
+        """Map normalized contract format to LinkedIn's f_JT query parameter."""
+        mapping = {
+            'full-time': 'F',
+            'part-time': 'P',
+            'contract': 'C',
+            'internship': 'I',
+        }
+        return mapping.get(self.normalized_job_type)
+
+    def _matches_experience_filter(self, job: Job) -> bool:
+        """Return True if a scraped job is compatible with the user's requested experience."""
+        user_min, user_max = self.user_exp_range
+        if user_min is None and user_max is None:
+            return True
+
+        user_upper = user_max if user_max is not None else (user_min + 2)
+        title_low = (job.title or '').lower()
+        terms_low = ' '.join(t.lower() for t in (self.search_terms or []))
+
+        # Reject obvious senior/lead/director titles when user wants entry/junior experience (<= 2 yrs)
+        if user_upper <= 2:
+            senior_markers = (
+                r'\bsenior\b', r'\bsr\.?\b', r'\bstaff\b', r'\bprincipal\b',
+                r'\blead\b', r'\barchitect\b', r'\bdirector\b', r'\bvp\b',
+                r'\bhead of\b', r'\bengineering manager\b', r'\btech lead\b',
+            )
+            for pat in senior_markers:
+                if re.search(pat, title_low) and not re.search(pat, terms_low):
+                    return False
+
+        # Reject obvious intern/fresher roles when user has 4+ years experience
+        if user_min is not None and user_min >= 4:
+            if re.search(r'\b(intern|internship|fresher|trainee)\b', title_low) and 'intern' not in terms_low:
+                return False
+
+        j_min = job.min_experience_years
+        j_max = job.max_experience_years
+        if j_min is not None:
+            # Allow a small +1 yr buffer above user_upper (e.g. user=1 matches 0-2, 1-2, 1-3, 2+ min=2, rejects 3+ / 5+)
+            if j_min > user_upper + 1:
+                return False
+        if j_max is not None and user_min is not None:
+            if j_max < max(0, user_min - 2):
+                return False
+        return True
+
+    def _matches_job_type_filter(self, job: Job) -> bool:
+        """Return True if a scraped job matches the user's requested contract format."""
+        if not self.normalized_job_type:
+            return True
+        job_norm = self._normalize_job_type(job.job_type)
+        if not job_norm:
+            job_norm = self._normalize_job_type(self._infer_job_type('', job.title, job.description))
+        return job_norm == self.normalized_job_type
+
     def _extract_experience_years(self, text: str) -> Tuple[Optional[int], Optional[int]]:
-        """Extracts min and max experience years from a given text string."""
+        """Extracts min and max experience years from a given job text string."""
         min_exp, max_exp = None, None
         if not text:
             return min_exp, max_exp
         text_lower = text.lower()
 
         # Try explicit numeric patterns first
-        match_range = re.search(r'(\d+)\s*-\s*(\d+)\s*(?:years?|yrs?)', text_lower)
+        match_range = re.search(r'(\d+)\s*(?:-|–|to)\s*(\d+)\s*\+?\s*(?:years?|yrs?)', text_lower)
         if match_range:
             min_exp = int(match_range.group(1))
             max_exp = int(match_range.group(2))
@@ -5105,27 +5694,38 @@ class EnhancedJobScraper:
                 min_exp = int(match_plus.group(1))
                 max_exp = None
             else:
-                match_single = re.search(r'(\d+)\s*(?:years?|yrs?)', text_lower)
-                if match_single:
-                    min_exp = int(match_single.group(1))
-                    max_exp = int(match_single.group(1))
+                match_min = re.search(r'(?:minimum|at least|min\.?)\s*(\d+)\s*(?:years?|yrs?)', text_lower)
+                if match_min:
+                    min_exp = int(match_min.group(1))
+                    max_exp = None
                 else:
-                    # Heuristic fallbacks from seniority cues
-                    if 'entry level' in text_lower or 'junior' in text_lower:
-                        min_exp, max_exp = 0, 2
-                    elif 'mid level' in text_lower or 'intermediate' in text_lower:
-                        min_exp, max_exp = 3, 7
-                    elif 'senior' in text_lower or 'lead' in text_lower or 'staff' in text_lower:
-                        min_exp, max_exp = 8, None
+                    match_single = re.search(r'(\d+)\s*(?:years?|yrs?)', text_lower)
+                    if match_single:
+                        min_exp = int(match_single.group(1))
+                        max_exp = int(match_single.group(1))
+                    else:
+                        # Heuristic fallbacks from seniority cues
+                        if any(k in text_lower for k in ('entry level', 'entry-level', 'junior', 'fresher', '0-1', '0-2')):
+                            min_exp, max_exp = 0, 2
+                        elif 'mid level' in text_lower or 'mid-level' in text_lower or 'intermediate' in text_lower:
+                            min_exp, max_exp = 3, 6
+                        elif re.search(r'\b(senior|sr\.?|lead|staff|principal|architect)\b', text_lower):
+                            min_exp, max_exp = 5, None
 
         return min_exp, max_exp
 
     def _extract_keywords_from_description(self, description: str, keywords_list: List[str]) -> List[str]:
-        """Extracts relevant keywords from job description."""
+        """Extracts relevant keywords from job description using word-boundary matching for short tokens."""
         found_keywords = []
-        desc_lower = description.lower()
+        desc_lower = (description or '').lower()
+        if not desc_lower:
+            return found_keywords
         for keyword in keywords_list:
-            if keyword.lower() in desc_lower:
+            kw_low = keyword.lower()
+            if len(kw_low) <= 3 and kw_low.isalnum():
+                if re.search(rf'\b{re.escape(kw_low)}\b', desc_lower):
+                    found_keywords.append(keyword)
+            elif kw_low in desc_lower:
                 found_keywords.append(keyword)
         return list(set(found_keywords))
 
@@ -5175,13 +5775,14 @@ class EnhancedJobScraper:
         # 3. Experience (Max: 20 points)
         exp_score = 0.0
         if self.experience:
-            user_min_exp, user_max_exp = self._extract_experience_years(self.experience)
+            user_min_exp, user_max_exp = self.user_exp_range
             if user_min_exp is not None:
+                user_upper = user_max_exp if user_max_exp is not None else float('inf')
                 if job.min_experience_years is not None and job.max_experience_years is not None:
-                    if max(user_min_exp, job.min_experience_years) <= min(user_max_exp if user_max_exp is not None else float('inf'), job.max_experience_years if job.max_experience_years is not None else float('inf')):
+                    if max(user_min_exp, job.min_experience_years) <= min(user_upper, job.max_experience_years):
                         exp_score += RELEVANCE_WEIGHTS['exp_match']
                 elif job.min_experience_years is not None and job.max_experience_years is None:
-                    if user_min_exp >= job.min_experience_years:
+                    if user_upper >= job.min_experience_years:
                         exp_score += RELEVANCE_WEIGHTS['exp_match']
                 elif job.min_experience_years is None and user_max_exp is None:
                     exp_score += RELEVANCE_WEIGHTS['exp_match'] * 0.5 
@@ -5193,9 +5794,9 @@ class EnhancedJobScraper:
 
         # 4. Location & Job Type (Max: 15 points)
         logistics_score = 0.0
-        if self.location and self.location.lower() in job.location.lower():
+        if self.locations and self._location_matches(job.location):
             logistics_score += RELEVANCE_WEIGHTS['location']
-        if self.job_type and self.job_type.lower() in job.job_type.lower():
+        if self.normalized_job_type and self._normalize_job_type(job.job_type) == self.normalized_job_type:
             logistics_score += RELEVANCE_WEIGHTS['job_type']
         score += min(logistics_score, 15.0)
 
@@ -5269,13 +5870,11 @@ class EnhancedJobScraper:
             logger.info(f"[Scraper] Pre-skipped {skipped} already-saved jobs before fetching detail pages.")
 
         terms_lower = [t.strip().lower() for t in (self.search_terms or [term]) if t and t.strip()]
-        loc_lower = (self.location or '').strip().lower()
-
         def _quick_rank(card: Dict[str, Any]) -> Tuple[int, int]:
             title_low = (card.get('title') or '').lower()
-            loc_val = (card.get('location') or '').lower()
+            loc_val = card.get('location') or ''
             title_hits = sum(1 for t in terms_lower if t in title_low)
-            loc_hit = 1 if (loc_lower and loc_lower in loc_val) else 0
+            loc_hit = 1 if (self.locations and self._location_matches(loc_val)) else 0
             return (title_hits, loc_hit)
 
         fresh_cards.sort(key=_quick_rank, reverse=True)
@@ -5295,103 +5894,123 @@ class EnhancedJobScraper:
 
     def scrape_linkedin_jobs(self, term: str) -> List[Job]:
         """
-        High-speed LinkedIn scraper using connection pooling, pre-deduplication,
-        lightweight guest posting fragments, and a 429/403 circuit breaker.
+        High-speed LinkedIn scraper supporting multi-city locations, experience level (f_E),
+        contract format (f_JT), connection pooling, pre-deduplication, and circuit breaking.
         """
-        cached = _get_cached_scrape_results('linkedin', term, self.location, self.scan_mode)
+        cached = _get_cached_scrape_results(
+            'linkedin', term, self.location, self.scan_mode, self.experience, self.job_type
+        )
         if cached is not None:
             logger.info(f"[LinkedIn] Cache hit for '{term}' ({len(cached)} jobs).")
             return [self._create_job_object_from_raw_data(item) for item in cached]
 
-        logger.info(f"[LinkedIn] Scraping for term '{term}' in {self.location or 'All Locations'}...")
+        target_locations = self.locations if self.locations else [None]
+        f_e = self._linkedin_experience_filter()
+        f_jt = self._linkedin_job_type_filter()
+
+        logger.info(
+            f"[LinkedIn] Scraping for term '{term}' across {target_locations} "
+            f"(exp={self.experience or 'any'} -> f_E={f_e}, job_type={self.job_type or 'any'} -> f_JT={f_jt})..."
+        )
         jobs = []
         seen_links = set()
         raw_cards: List[Dict[str, Any]] = []
-        max_pages = self.linkedin_max_pages
+        pages_per_city = max(1, math.ceil(self.linkedin_max_pages / max(1, len(target_locations))))
         base_url = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
         session = self._get_http_session()
 
-        for page in range(max_pages):
-            logger.info(f"[LinkedIn] Fetching job list page {page + 1}/{max_pages} for '{term}'...")
-            params = {
-                'keywords': term,
-                'location': self.location,
-                'start': page * 25,
-                'count': 25
-            }
-            headers = {'User-Agent': random.choice(USER_AGENTS)}
-            try:
-                if page > 0:
-                    time.sleep(random.uniform(*self.request_delay))
-                response = session.get(base_url, params=params, headers=headers, timeout=self.http_timeout)
+        for city_idx, city in enumerate(target_locations):
+            for page in range(pages_per_city):
+                logger.info(f"[LinkedIn] Fetching job list page {page + 1}/{pages_per_city} for '{term}' in '{city or 'All'}'...")
+                params: Dict[str, Any] = {
+                    'keywords': term,
+                    'start': page * 25,
+                    'count': 25,
+                }
+                if city:
+                    if city.lower() in ('remote', 'work from home', 'wfh', 'online'):
+                        params['f_WT'] = '2'
+                    else:
+                        params['location'] = city
+                if f_e:
+                    params['f_E'] = f_e
+                if f_jt:
+                    params['f_JT'] = f_jt
 
-                if response.status_code != 200:
-                    logger.warning(f"[LinkedIn] LinkedIn returned status {response.status_code} on page {page + 1}. Stopping further requests.")
-                    break
-
-                if b'captcha' in response.content.lower() or b'login' in response.content.lower():
-                    logger.warning(f"[LinkedIn] Bot detection or login wall hit on page {page + 1}. Stopping scrape for this term.")
-                    break
-
+                headers = {'User-Agent': random.choice(USER_AGENTS)}
                 try:
-                    soup = BeautifulSoup(response.content, 'lxml')
-                except Exception:
-                    soup = BeautifulSoup(response.content, 'html.parser')
+                    if page > 0 or city_idx > 0:
+                        time.sleep(random.uniform(*self.request_delay))
+                    response = session.get(base_url, params=params, headers=headers, timeout=self.http_timeout)
 
-                job_cards = soup.select('div.job-card-container, div.base-card, li.job-result-card')
-                if not job_cards:
-                    logger.info(f"[LinkedIn] No job cards found on page {page + 1}. Stopping for this term.")
-                    break
+                    if response.status_code != 200:
+                        logger.warning(f"[LinkedIn] LinkedIn returned status {response.status_code} on page {page + 1} ({city or 'All'}). Stopping city.")
+                        break
 
-                logger.info(f"[LinkedIn] Found {len(job_cards)} job cards on page {page + 1}.")
-                for card in job_cards:
+                    if b'captcha' in response.content.lower() or b'login' in response.content.lower():
+                        logger.warning(f"[LinkedIn] Bot detection or login wall hit on page {page + 1}. Stopping scrape for this city.")
+                        break
+
                     try:
-                        title_elem = card.select_one('h3.base-search-card__title, h3.job-card-list__title')
-                        title = title_elem.text.strip() if title_elem else 'N/A'
+                        soup = BeautifulSoup(response.content, 'lxml')
+                    except Exception:
+                        soup = BeautifulSoup(response.content, 'html.parser')
 
-                        company_elem = card.select_one('h4.base-search-card__subtitle, h4.job-card-container__company-name')
-                        company = company_elem.text.strip() if company_elem else 'N/A'
+                    job_cards = soup.select('div.job-card-container, div.base-card, li.job-result-card')
+                    if not job_cards:
+                        logger.info(f"[LinkedIn] No job cards found on page {page + 1} for '{city or 'All'}'.")
+                        break
 
-                        location_elem = card.select_one('span.job-search-card__location, span.job-card-container__metadata-item')
-                        location = location_elem.text.strip() if location_elem else 'N/A'
+                    logger.info(f"[LinkedIn] Found {len(job_cards)} job cards on page {page + 1} ({city or 'All'}).")
+                    for card in job_cards:
+                        try:
+                            title_elem = card.select_one('h3.base-search-card__title, h3.job-card-list__title')
+                            title = title_elem.text.strip() if title_elem else 'N/A'
 
-                        link_elem = card.select_one('a.base-card__full-link, a.job-card-container__link')
-                        link = link_elem.get('href') if link_elem and link_elem.get('href') else 'N/A'
-                        if link == 'N/A':
-                            link_elem = card.find('a', href=True)
-                            if link_elem:
-                                link = link_elem.get('href')
+                            company_elem = card.select_one('h4.base-search-card__subtitle, h4.job-card-container__company-name')
+                            company = company_elem.text.strip() if company_elem else 'N/A'
 
-                        if link in seen_links or link == 'N/A':
+                            location_elem = card.select_one('span.job-search-card__location, span.job-card-container__metadata-item')
+                            location = location_elem.text.strip() if location_elem else (city or 'N/A')
+
+                            link_elem = card.select_one('a.base-card__full-link, a.job-card-container__link')
+                            link = link_elem.get('href') if link_elem and link_elem.get('href') else 'N/A'
+                            if link == 'N/A':
+                                link_elem = card.find('a', href=True)
+                                if link_elem:
+                                    link = link_elem.get('href')
+
+                            if link in seen_links or link == 'N/A':
+                                continue
+                            seen_links.add(link)
+
+                            posted_date_elem = card.find('time')
+                            posted_date = posted_date_elem.text.strip() if posted_date_elem else 'N/A'
+                            entity_urn = card.get('data-entity-urn') or ''
+                            job_id = self._extract_linkedin_job_id(link, entity_urn=entity_urn)
+
+                            raw_cards.append({
+                                'title': title,
+                                'company': company,
+                                'location': location,
+                                'link': link,
+                                'posted_date': posted_date,
+                                'linkedin_job_id': job_id,
+                                'job_type': self.job_type or '',
+                            })
+                        except Exception as e:
+                            logger.warning(f"[LinkedIn] Error extracting job card: {e}", exc_info=True)
                             continue
-                        seen_links.add(link)
 
-                        posted_date_elem = card.find('time')
-                        posted_date = posted_date_elem.text.strip() if posted_date_elem else 'N/A'
-                        entity_urn = card.get('data-entity-urn') or ''
-                        job_id = self._extract_linkedin_job_id(link, entity_urn=entity_urn)
-
-                        raw_cards.append({
-                            'title': title,
-                            'company': company,
-                            'location': location,
-                            'link': link,
-                            'posted_date': posted_date,
-                            'linkedin_job_id': job_id,
-                        })
-                    except Exception as e:
-                        logger.warning(f"[LinkedIn] Error extracting job card: {e}", exc_info=True)
-                        continue
-
-                if len(job_cards) < 10:
-                    logger.info(f"[LinkedIn] Less than 10 jobs found on page {page + 1}, assuming last page.")
+                    if len(job_cards) < 10:
+                        logger.info(f"[LinkedIn] Less than 10 jobs found on page {page + 1}, assuming last page.")
+                        break
+                except requests.exceptions.RequestException as e:
+                    logger.error(f"[LinkedIn] Network error on page {page + 1} for '{term}' ({city or 'All'}): {e}")
                     break
-            except requests.exceptions.RequestException as e:
-                logger.error(f"[LinkedIn] Network error on page {page + 1} for '{term}': {e}")
-                break
-            except Exception as e:
-                logger.error(f"[LinkedIn] Unexpected error on page {page + 1} for '{term}': {e}", exc_info=True)
-                break
+                except Exception as e:
+                    logger.error(f"[LinkedIn] Unexpected error on page {page + 1} for '{term}': {e}", exc_info=True)
+                    break
 
         had_pre_skipped = bool(
             self.existing_hashes and any(
@@ -5415,6 +6034,8 @@ class EnhancedJobScraper:
                     return job
 
             description = 'N/A'
+            extracted_job_type = job.get('job_type') or ''
+            extracted_seniority = ''
             try:
                 job_id = job.get('linkedin_job_id')
                 detail_url = (
@@ -5437,6 +6058,19 @@ class EnhancedJobScraper:
                         or detail_soup.find('div', class_=lambda x: x and 'description' in x)
                     )
                     description = desc_elem.get_text(separator=' ', strip=True) if desc_elem else 'N/A'
+
+                    # Extract LinkedIn criteria items (Employment type, Seniority level)
+                    for item in detail_soup.select('li.description__job-criteria-item'):
+                        header_el = item.select_one('h3.description__job-criteria-subheader')
+                        val_el = item.select_one('span.description__job-criteria-text')
+                        if not header_el or not val_el:
+                            continue
+                        hdr = header_el.get_text(strip=True).lower()
+                        val = val_el.get_text(strip=True)
+                        if 'employment type' in hdr and val:
+                            extracted_job_type = val
+                        elif 'seniority' in hdr and val:
+                            extracted_seniority = val
                 elif resp.status_code in (429, 403):
                     with breaker['lock']:
                         breaker['consecutive'] += 1
@@ -5449,6 +6083,10 @@ class EnhancedJobScraper:
                 logger.debug(f"[LinkedIn] Error fetching job detail page: {e}")
 
             job['description'] = description
+            if extracted_job_type:
+                job['job_type'] = extracted_job_type
+            if extracted_seniority and not job.get('experience'):
+                job['experience'] = extracted_seniority
             job['source'] = 'LinkedIn'
             return job
 
@@ -5456,7 +6094,9 @@ class EnhancedJobScraper:
             enriched_jobs = list(executor.map(fetch_description, candidates))
 
         if not had_pre_skipped:
-            _set_cached_scrape_results('linkedin', term, self.location, self.scan_mode, enriched_jobs)
+            _set_cached_scrape_results(
+                'linkedin', term, self.location, self.scan_mode, enriched_jobs, self.experience, self.job_type
+            )
         for job in enriched_jobs:
             jobs.append(self._create_job_object_from_raw_data(job))
 
@@ -5465,91 +6105,97 @@ class EnhancedJobScraper:
     
     def scrape_internshala_jobs(self, term: str) -> List[Job]:
         """
-        High-speed Internshala scraper with connection pooling, pre-deduplication,
-        capped concurrent detail fetching, and 403/429 circuit breaking.
+        High-speed Internshala scraper supporting multi-city locations and Internship vs Jobs
+        routing, connection pooling, pre-deduplication, and 403/429 circuit breaking.
         """
-        cached = _get_cached_scrape_results('internshala', term, self.location, self.scan_mode)
+        cached = _get_cached_scrape_results(
+            'internshala', term, self.location, self.scan_mode, self.experience, self.job_type
+        )
         if cached is not None:
             logger.info(f"[Internshala] Cache hit for '{term}' ({len(cached)} jobs).")
             return [self._create_job_object_from_raw_data(item) for item in cached]
 
-        logger.info(f"[Internshala] Starting enhanced scrape for term '{term}' in {self.location or 'All Locations'}...")
+        target_locations = self.locations if self.locations else [None]
+        is_internship_query = (self.normalized_job_type == 'internship')
+        section = "internships" if is_internship_query else "jobs"
+
+        logger.info(f"[Internshala] Starting enhanced {section} scrape for term '{term}' across {target_locations}...")
         jobs = []
         seen_links = set()
-        max_pages = self.internshala_max_pages
-        
+        pages_per_city = max(1, math.ceil(self.internshala_max_pages / max(1, len(target_locations))))
         term_slug = self._create_url_slug(term)
-        base_url = "https://internshala.com/jobs/"
-        
-        if self.location:
-            is_remote = self.location.lower() in ['remote', 'work from home', 'wfh', 'online']
-            if is_remote:
-                base_url += f"work-from-home/{term_slug}/"
-                logger.info(f"[Internshala] Using remote job URL: {base_url}")
-            else:
-                primary_location = self.location.split(',')[0].strip()
-                location_slug = self._create_url_slug(primary_location)
-                base_url += f"{term_slug}-in-{location_slug}/"
-                logger.info(f"[Internshala] Using location-based URL: {base_url}")
-        else:
-            base_url += f"{term_slug}/"
-            logger.info(f"[Internshala] Using general job URL: {base_url}")
-        
+
         job_details_from_list = []
         session = self._get_http_session()
         referer = 'https://internshala.com/'
-        
-        for page in range(1, max_pages + 1):
-            url = f"{base_url}?page={page}" if page > 1 else base_url
-            try:
-                logger.info(f"[Internshala] Scraping page {page}/{max_pages}: {url}")
-                headers = {
-                    'User-Agent': random.choice(USER_AGENTS),
-                    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-                    'Referer': referer,
-                }
-                if page > 1:
-                    time.sleep(random.uniform(*self.request_delay))
-                
-                response = session.get(url, headers=headers, timeout=self.http_timeout)
-                referer = url
-                
-                if response.status_code in (404, 403, 429):
-                    logger.warning(f"[Internshala] HTTP {response.status_code} on page {page}; stopping list pagination.")
-                    break
-                elif response.status_code != 200:
-                    logger.warning(f"[Internshala] HTTP {response.status_code} on page {page}")
-                    break
-                
+
+        for city_idx, city in enumerate(target_locations):
+            base_url = f"https://internshala.com/{section}/"
+            if city:
+                is_remote = city.lower() in ('remote', 'work from home', 'wfh', 'online')
+                if is_remote:
+                    base_url += f"work-from-home-{term_slug}-{section}/" if is_internship_query else f"work-from-home/{term_slug}/"
+                else:
+                    location_slug = self._create_url_slug(city)
+                    base_url += f"{term_slug}-in-{location_slug}/"
+            else:
+                base_url += f"{term_slug}/"
+
+            for page in range(1, pages_per_city + 1):
+                url = f"{base_url}?page={page}" if page > 1 else base_url
                 try:
-                    soup = BeautifulSoup(response.content, 'lxml')
-                except Exception:
-                    soup = BeautifulSoup(response.content, 'html.parser')
-                
-                if self._is_no_results_page(soup):
-                    logger.info(f"[Internshala] No results found on page {page}")
+                    logger.info(f"[Internshala] Scraping page {page}/{pages_per_city} ({city or 'All'}): {url}")
+                    headers = {
+                        'User-Agent': random.choice(USER_AGENTS),
+                        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                        'Referer': referer,
+                    }
+                    if page > 1 or city_idx > 0:
+                        time.sleep(random.uniform(*self.request_delay))
+                    
+                    response = session.get(url, headers=headers, timeout=self.http_timeout)
+                    referer = url
+                    
+                    if response.status_code in (404, 403, 429):
+                        logger.warning(f"[Internshala] HTTP {response.status_code} on page {page} ({city or 'All'}); stopping city pagination.")
+                        break
+                    elif response.status_code != 200:
+                        logger.warning(f"[Internshala] HTTP {response.status_code} on page {page}")
+                        break
+                    
+                    try:
+                        soup = BeautifulSoup(response.content, 'lxml')
+                    except Exception:
+                        soup = BeautifulSoup(response.content, 'html.parser')
+                    
+                    if self._is_no_results_page(soup):
+                        logger.info(f"[Internshala] No results found on page {page} ({city or 'All'})")
+                        break
+                    
+                    job_cards = self._extract_job_cards(soup)
+                    if not job_cards:
+                        logger.info(f"[Internshala] No job cards found on page {page} ({city or 'All'})")
+                        break
+                    
+                    logger.info(f"[Internshala] Found {len(job_cards)} job cards on page {page} ({city or 'All'})")
+                    for card in job_cards:
+                        job_data = self._parse_job_card(card, seen_links)
+                        if job_data:
+                            if is_internship_query:
+                                job_data['job_type'] = 'Internship'
+                            elif not job_data.get('job_type'):
+                                job_data['job_type'] = 'Full-time'
+                            job_details_from_list.append(job_data)
+                    
+                except requests.exceptions.Timeout:
+                    logger.warning(f"[Internshala] Timeout on page {page} ({city or 'All'})")
                     break
-                
-                job_cards = self._extract_job_cards(soup)
-                if not job_cards:
-                    logger.info(f"[Internshala] No job cards found on page {page}")
+                except requests.exceptions.RequestException as e:
+                    logger.warning(f"[Internshala] Network error on page {page} ({city or 'All'}): {e}")
                     break
-                
-                logger.info(f"[Internshala] Found {len(job_cards)} job cards on page {page}")
-                for card in job_cards:
-                    job_data = self._parse_job_card(card, seen_links)
-                    if job_data:
-                        job_details_from_list.append(job_data)
-                
-            except requests.exceptions.Timeout:
-                logger.warning(f"[Internshala] Timeout on page {page}")
-                break
-            except requests.exceptions.RequestException as e:
-                logger.warning(f"[Internshala] Network error on page {page}: {e}")
-                break
-            except Exception as e:
-                logger.error(f"[Internshala] Unexpected error while scraping list page {page}: {e}", exc_info=True)
-                break
+                except Exception as e:
+                    logger.error(f"[Internshala] Unexpected error while scraping list page {page}: {e}", exc_info=True)
+                    break
     
         had_pre_skipped = bool(
             self.existing_hashes and any(
@@ -5576,15 +6222,208 @@ class EnhancedJobScraper:
                 try:
                     enriched_job = future.result()
                     if enriched_job:
+                        if is_internship_query:
+                            enriched_job['job_type'] = 'Internship'
                         enriched_raw.append(enriched_job)
                         jobs.append(self._create_job_object_from_raw_data(enriched_job))
                 except Exception as e:
                     logger.error(f"[Internshala] Error processing job detail: {e}")
 
         if not had_pre_skipped:
-            _set_cached_scrape_results('internshala', term, self.location, self.scan_mode, enriched_raw)
+            _set_cached_scrape_results(
+                'internshala', term, self.location, self.scan_mode, enriched_raw, self.experience, self.job_type
+            )
         logger.info(f"[Internshala] ✅ Enhanced scrape completed. Total jobs: {len(jobs)}")
         return jobs
+
+    def _jobspy_job_type_filter(self) -> Optional[str]:
+        """Map normalized contract format to JobSpy's job_type parameter."""
+        mapping = {
+            'full-time': 'fulltime',
+            'part-time': 'parttime',
+            'contract': 'contract',
+            'internship': 'internship',
+        }
+        return mapping.get(self.normalized_job_type)
+
+    def scrape_jobspy_jobs(self, term: str) -> List[Job]:
+        """
+        Multi-board aggregator powered by python-jobspy (Indeed, Naukri, Glassdoor, Google Jobs).
+        Runs per normalized city with native contract-format and recency filters.
+        """
+        if jobspy_scrape_jobs is None:
+            logger.debug("[JobSpy] python-jobspy not installed; skipping.")
+            return []
+
+        cached = _get_cached_scrape_results(
+            'jobspy', term, self.location, self.scan_mode, self.experience, self.job_type
+        )
+        if cached is not None:
+            logger.info(f"[JobSpy] Cache hit for '{term}' ({len(cached)} jobs).")
+            return [self._create_job_object_from_raw_data(item) for item in cached]
+
+        target_locations = self.locations if self.locations else [None]
+        js_job_type = self._jobspy_job_type_filter()
+        results_per_city = 18 if self.scan_mode == 'deep' else 10
+        hours_old = 336  # Last 14 days
+
+        enriched_raw: List[Dict[str, Any]] = []
+        seen_urls = set()
+
+        for city in target_locations:
+            is_remote = bool(city and city.lower() == 'remote')
+            country = self._infer_country_for_city(city)
+            is_india = (country == 'India')
+            if self.scan_mode == 'deep':
+                sites = ['indeed', 'naukri', 'google'] if is_india else ['indeed', 'glassdoor', 'google']
+            else:
+                sites = ['indeed', 'naukri'] if is_india else ['indeed']
+
+            loc_arg = None if (not city or is_remote) else city
+            google_term = f"{term} {self.job_type or ''} jobs in {city}".strip() if city else f"{term} {self.job_type or ''} jobs".strip()
+
+            try:
+                logger.info(
+                    f"[JobSpy] Scraping {sites} for '{term}' in '{city or 'All'}' "
+                    f"(country={country}, job_type={js_job_type}, remote={is_remote})..."
+                )
+                df = jobspy_scrape_jobs(
+                    site_name=sites,
+                    search_term=term,
+                    google_search_term=google_term,
+                    location=loc_arg,
+                    is_remote=is_remote,
+                    job_type=js_job_type,
+                    results_wanted=results_per_city,
+                    hours_old=hours_old,
+                    country_indeed=country,
+                    verbose=0,
+                )
+                if df is None or df.empty:
+                    continue
+
+                for _, row in df.iterrows():
+                    try:
+                        title = str(row.get('title') or '').strip()
+                        link = str(row.get('job_url') or row.get('job_url_direct') or '').strip()
+                        if not title or not link or link == 'nan' or link in seen_urls:
+                            continue
+                        seen_urls.add(link)
+
+                        company = str(row.get('company') or 'N/A').strip()
+                        if company.lower() == 'nan':
+                            company = 'N/A'
+                        loc_val = str(row.get('location') or city or 'N/A').strip()
+                        if not loc_val or loc_val.lower() == 'nan':
+                            loc_val = city or ('Remote' if is_remote else 'N/A')
+
+                        desc = str(row.get('description') or 'N/A').strip()
+                        if not desc or desc.lower() == 'nan':
+                            desc = 'N/A'
+
+                        # Format salary when available
+                        salary_str = 'N/A'
+                        min_amt = row.get('min_amount')
+                        max_amt = row.get('max_amount')
+                        currency = str(row.get('currency') or '').strip()
+                        interval = str(row.get('interval') or '').strip()
+                        if pd.notna(min_amt) or pd.notna(max_amt):
+                            sym = '₹' if currency.upper() == 'INR' else ('$' if currency.upper() == 'USD' else f"{currency} ")
+                            if pd.notna(min_amt) and pd.notna(max_amt):
+                                salary_str = f"{sym}{int(float(min_amt)):,} - {sym}{int(float(max_amt)):,}"
+                            elif pd.notna(min_amt):
+                                salary_str = f"{sym}{int(float(min_amt)):,}+"
+                            elif pd.notna(max_amt):
+                                salary_str = f"Up to {sym}{int(float(max_amt)):,}"
+                            if interval and interval.lower() != 'nan':
+                                salary_str += f"/{interval}"
+
+                        site_label = str(row.get('site') or 'JobSpy').strip().capitalize()
+                        raw_jt = str(row.get('job_type') or self.job_type or '').strip()
+                        if raw_jt.lower() == 'nan':
+                            raw_jt = self.job_type or ''
+                        posted_raw = row.get('date_posted')
+                        posted_date = str(posted_raw).strip() if pd.notna(posted_raw) else 'Recently'
+                        if posted_date.lower() in ('', 'nan', 'none', 'nat'):
+                            posted_date = 'Recently'
+
+                        enriched_raw.append({
+                            'title': title,
+                            'company': company,
+                            'location': loc_val,
+                            'salary': salary_str,
+                            'link': link,
+                            'description': desc,
+                            'job_type': raw_jt,
+                            'posted_date': posted_date,
+                            'source': site_label,
+                        })
+                    except Exception as row_err:
+                        logger.debug(f"[JobSpy] Skipping malformed row: {row_err}")
+                        continue
+            except Exception as js_err:
+                logger.warning(f"[JobSpy] Error scraping '{term}' in '{city or 'All'}': {js_err}")
+                continue
+
+        if enriched_raw:
+            _set_cached_scrape_results(
+                'jobspy', term, self.location, self.scan_mode, enriched_raw, self.experience, self.job_type
+            )
+        jobs = [self._create_job_object_from_raw_data(item) for item in enriched_raw]
+        logger.info(f"[JobSpy] ✅ Finished scraping '{term}': {len(jobs)} jobs.")
+        return jobs
+
+    def scrape_remotive_jobs(self, term: str) -> List[Job]:
+        """Fast zero-key Remotive public JSON API for Remote or global tech searches."""
+        wants_remote = (not self.locations) or any(c.lower() == 'remote' for c in self.locations)
+        if not wants_remote:
+            return []
+
+        cached = _get_cached_scrape_results(
+            'remotive', term, 'remote', self.scan_mode, self.experience, self.job_type
+        )
+        if cached is not None:
+            return [self._create_job_object_from_raw_data(item) for item in cached]
+
+        enriched_raw: List[Dict[str, Any]] = []
+        try:
+            resp = self._get_http_session().get(
+                'https://remotive.com/api/remote-jobs',
+                params={'search': term, 'limit': 15 if self.scan_mode == 'deep' else 8},
+                headers={'User-Agent': random.choice(USER_AGENTS)},
+                timeout=self.http_timeout,
+            )
+            if resp.status_code == 200:
+                data = resp.json() or {}
+                for item in (data.get('jobs') or [])[:15]:
+                    title = (item.get('title') or '').strip()
+                    link = (item.get('url') or '').strip()
+                    if not title or not link:
+                        continue
+                    raw_html_desc = item.get('description') or ''
+                    plain_desc = BeautifulSoup(raw_html_desc, 'html.parser').get_text(separator=' ', strip=True) if raw_html_desc else 'N/A'
+                    loc_str = item.get('candidate_required_location') or 'Remote'
+                    if 'remote' not in loc_str.lower():
+                        loc_str = f"Remote ({loc_str})"
+                    enriched_raw.append({
+                        'title': title,
+                        'company': (item.get('company_name') or 'N/A').strip(),
+                        'location': loc_str,
+                        'salary': (item.get('salary') or 'N/A').strip() or 'N/A',
+                        'link': link,
+                        'description': plain_desc[:4000],
+                        'job_type': (item.get('job_type') or '').replace('_', '-'),
+                        'posted_date': str(item.get('publication_date') or '')[:10] or 'Recently',
+                        'source': 'Remotive',
+                    })
+        except Exception as rem_err:
+            logger.debug(f"[Remotive] Fetch skipped: {rem_err}")
+
+        if enriched_raw:
+            _set_cached_scrape_results(
+                'remotive', term, 'remote', self.scan_mode, enriched_raw, self.experience, self.job_type
+            )
+        return [self._create_job_object_from_raw_data(item) for item in enriched_raw]
 
     def _create_url_slug(self, text: str) -> str:
         """Create URL-friendly slug from text."""
@@ -5801,6 +6640,7 @@ class EnhancedJobScraper:
         if combined_text and (not salary or salary == 'N/A'):
             salary = self._extract_salary(combined_text)
         
+        inferred_job_type = self._infer_job_type(raw_data.get('job_type', ''), title_txt, desc_txt)
         job_obj = Job(
             title=raw_data.get('title', ''),
             company=raw_data.get('company', ''),
@@ -5811,7 +6651,7 @@ class EnhancedJobScraper:
             keywords=self.search_terms,
             skills=raw_data.get('skills') or self._extract_keywords_from_description(combined_text or desc_txt, self.common_skills),
             experience=experience,
-            job_type=raw_data.get('job_type', 'Full-time'),
+            job_type=inferred_job_type,
             posted_date=raw_data.get('posted_date', ''),
             source=raw_data.get('source', ''),
             deadline=raw_data.get('deadline', 'N/A')
@@ -5959,10 +6799,12 @@ class EnhancedJobScraper:
         self.existing_hashes = self.db.get_existing_job_hashes(self.user_id)
         scraper_methods = {
             'LinkedIn': self.scrape_linkedin_jobs,
-            'Internshala': self.scrape_internshala_jobs
-            # To add a new scraper, simply add its name and method here.
-            # 'NewSource': self.scrape_newsource_jobs
+            'Internshala': self.scrape_internshala_jobs,
         }
+        if jobspy_scrape_jobs is not None:
+            scraper_methods['JobSpy'] = self.scrape_jobspy_jobs
+        if (not self.locations) or any(c.lower() == 'remote' for c in self.locations):
+            scraper_methods['Remotive'] = self.scrape_remotive_jobs
 
         if self.task:
             self.task.update_state(state='PROGRESS', meta={'status': 'Initializing scrapers for multiple sources...', 'progress': 10})
@@ -5999,17 +6841,56 @@ class EnhancedJobScraper:
         if self.task:
             self.task.update_state(state='PROGRESS', meta={'status': f'Deduplicating and scoring {len(all_jobs)} jobs...', 'progress': 85})
 
-        unique_jobs = {}
+        unique_jobs: Dict[str, Job] = {}
         for job in all_jobs:
-            norm = f"{normalize_for_hash(job.title)}|{normalize_for_hash(job.company)}|{normalize_for_hash(job.location)}"
+            norm_title = normalize_for_hash(job.title)
+            norm_comp = normalize_for_hash(job.company)
+            norm_loc = normalize_for_hash(job.location)
+            norm = f"{norm_title}|{norm_comp}|{norm_loc}"
             key = hashlib.md5(norm.encode('utf-8')).hexdigest()
-            if key not in unique_jobs or job.relevance_score > unique_jobs[key].relevance_score:
-                unique_jobs[key] = job
+
+            # Fuzzy cross-board deduplication for same company + near-identical title
+            matched_key = key if key in unique_jobs else None
+            if matched_key is None and rf_fuzz is not None and norm_comp and norm_comp != 'n/a':
+                for existing_key, existing_job in unique_jobs.items():
+                    if normalize_for_hash(existing_job.company) == norm_comp:
+                        if rf_fuzz.token_set_ratio(norm_title, normalize_for_hash(existing_job.title)) >= 90:
+                            matched_key = existing_key
+                            break
+
+            target_key = matched_key or key
+            if target_key not in unique_jobs or job.relevance_score > unique_jobs[target_key].relevance_score:
+                unique_jobs[target_key] = job
         
         filtered_jobs = list(unique_jobs.values())
         filtered_jobs = [job for job in filtered_jobs if job.title and job.title != 'N/A' and job.link and job.link != 'N/A']
 
-        # Location filtering removed: all jobs are included regardless of location.
+        # Apply multi-city location filter when cities were requested
+        if self.locations and filtered_jobs:
+            loc_matched = [job for job in filtered_jobs if self._location_matches(job.location)]
+            if loc_matched:
+                logger.info(f"[Filter] Location filter ({self.locations}): {len(filtered_jobs)} -> {len(loc_matched)} jobs.")
+                filtered_jobs = loc_matched
+            else:
+                logger.info(f"[Filter] Location filter ({self.locations}) matched 0 explicitly; keeping fallback results.")
+
+        # Apply experience compatibility filter when experience was requested
+        if self.user_exp_range != (None, None) and filtered_jobs:
+            exp_matched = [job for job in filtered_jobs if self._matches_experience_filter(job)]
+            if exp_matched:
+                logger.info(f"[Filter] Experience filter ({self.experience} -> {self.user_exp_range}): {len(filtered_jobs)} -> {len(exp_matched)} jobs.")
+                filtered_jobs = exp_matched
+            else:
+                logger.info(f"[Filter] Experience filter ({self.experience}) matched 0 strictly; keeping closest results.")
+
+        # Apply contract format (job_type) filter when contract format was requested
+        if self.normalized_job_type and filtered_jobs:
+            type_matched = [job for job in filtered_jobs if self._matches_job_type_filter(job)]
+            if type_matched:
+                logger.info(f"[Filter] Contract format filter ({self.job_type}): {len(filtered_jobs)} -> {len(type_matched)} jobs.")
+                filtered_jobs = type_matched
+            else:
+                logger.info(f"[Filter] Contract format filter ({self.job_type}) matched 0 strictly; keeping closest results.")
 
         if self.task:
             self.task.update_state(state='PROGRESS', meta={'status': f'Filtering {len(filtered_jobs)} unique jobs by relevance...', 'progress': 88})
@@ -10984,14 +11865,24 @@ def _generate_assisted_pitch(job: Dict[str, Any], profile: Dict[str, Any],
             "Write a 2-3 short paragraph tailored application pitch (under 160 words) ready to paste into an ATS form."
         )
         try:
-            executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-            future = executor.submit(safe_ai_request, system_prompt, user_prompt, retries=0, timeout=4.5)
-            try:
-                ai_res = future.result(timeout=5.0)
-            finally:
-                executor.shutdown(wait=False, cancel_futures=True)
+            ai_box: Dict[str, Any] = {'res': None, 'err': None}
+
+            def _run_ai_pitch():
+                try:
+                    ai_box['res'] = safe_ai_request(system_prompt, user_prompt, retries=0, timeout=4.0)
+                except Exception as inner_err:
+                    ai_box['err'] = inner_err
+
+            t = threading.Thread(target=_run_ai_pitch, daemon=True)
+            t.start()
+            t.join(timeout=4.5)
+            ai_res = ai_box['res']
             if isinstance(ai_res, dict) and str(ai_res.get('cover_letter') or '').strip():
                 return str(ai_res['cover_letter']).strip()
+            if ai_box['err']:
+                logger.info(f"Assisted Apply AI pitch fallback used for job {job.get('id')}: {ai_box['err']}")
+            elif t.is_alive():
+                logger.info(f"Assisted Apply AI pitch timed out after 4.5s for job {job.get('id')}; using instant fallback.")
         except Exception as err:
             logger.info(f"Assisted Apply AI pitch fallback used for job {job.get('id')}: {err}")
 
@@ -11090,6 +11981,18 @@ def _build_autofill_bookmarklet(profile: Dict[str, Any], pitch: str) -> str:
     return js
 
 
+@app.route('/api/assisted_apply/cooldown', methods=['GET'])
+@login_required
+def api_assisted_apply_cooldown():
+    """Return global per-user Assisted Apply Copilot (Beta) cooldown status."""
+    try:
+        status = JobDatabase().get_assisted_apply_cooldown_status(current_user.id)
+        return jsonify(status)
+    except Exception as e:
+        logger.error(f"Error checking assisted apply cooldown for user {current_user.id}: {e}")
+        return jsonify({'can_generate': True, 'cooldown_remaining': 0, 'cooldown_seconds': ASSISTED_APPLY_COOLDOWN_SECONDS, 'beta': True}), 500
+
+
 @app.route('/assisted_apply/<int:job_id>', methods=['POST'])
 @login_required
 def assisted_apply(job_id):
@@ -11161,10 +12064,34 @@ def assisted_apply(job_id):
                     'portal_url': portal_link
                 })
 
+        # Enforce global per-user Beta cooldown across all job posts
+        get_cd_fn = getattr(db, 'get_assisted_apply_cooldown_status', None)
+        if callable(get_cd_fn):
+            cd_status = get_cd_fn(current_user.id)
+            if not cd_status.get('can_generate', True) and int(cd_status.get('cooldown_remaining') or 0) > 0:
+                rem = int(cd_status['cooldown_remaining'])
+                return jsonify({
+                    'status': 'cooldown',
+                    'beta': True,
+                    'portal_url': portal_link,
+                    'cooldown_remaining': rem,
+                    'cooldown_seconds': int(cd_status.get('cooldown_seconds') or ASSISTED_APPLY_COOLDOWN_SECONDS),
+                    'cooldown_until': float(cd_status.get('cooldown_until') or 0.0),
+                    'last_job_id': int(cd_status.get('last_job_id') or 0),
+                    'message': f'Assisted Apply Copilot (Beta Testing) is on cooldown. Please wait {rem}s before generating another kit.',
+                }), 429
+
         profile = _build_assisted_profile(current_user, user_details)
         pitch = _generate_assisted_pitch(job, profile, user_details, use_ai=True)
         screening_answers = _build_assisted_screening_answers(job, profile, pitch)
         bookmarklet_href = _build_autofill_bookmarklet(profile, pitch)
+
+        record_cd_fn = getattr(db, 'record_assisted_apply_usage', None)
+        cd_after = record_cd_fn(current_user.id, job_id) if callable(record_cd_fn) else {
+            'cooldown_remaining': ASSISTED_APPLY_COOLDOWN_SECONDS,
+            'cooldown_seconds': ASSISTED_APPLY_COOLDOWN_SECONDS,
+            'cooldown_until': time.time() + ASSISTED_APPLY_COOLDOWN_SECONDS,
+        }
 
         missing_profile_fields = []
         if not profile['full_name']:
@@ -11176,7 +12103,11 @@ def assisted_apply(job_id):
 
         return jsonify({
             'status': 'ready',
+            'beta': True,
             'portal_url': portal_link,
+            'cooldown_remaining': int(cd_after.get('cooldown_remaining') or 0),
+            'cooldown_seconds': int(cd_after.get('cooldown_seconds') or ASSISTED_APPLY_COOLDOWN_SECONDS),
+            'cooldown_until': float(cd_after.get('cooldown_until') or 0.0),
             'job': {
                 'id': job.get('id'),
                 'title': job.get('title') or 'Target Role',
@@ -11531,7 +12462,8 @@ def api_get_notifications():
     # Sort due/overdue reminders first, then soonest upcoming
     items.sort(key=lambda x: (0 if x['is_due'] else 1, x['remind_at']))
 
-    # Also surface upcoming job deadlines / interviews (non-dismissible info items)
+    # Also surface upcoming job deadlines / interviews and include unread ones in the bell badge count
+    read_job_alerts = set(session.get('read_job_alert_ids') or [])
     try:
         user_jobs, _ = job_db.get_jobs_for_user(current_user.id, limit=50, sort_by='found_date', sort_order='DESC')
         today_str = datetime.date.today().isoformat()
@@ -11540,8 +12472,12 @@ def api_get_notifications():
             status = (job.get('status') or '').lower()
             deadline = str(job.get('deadline') or '').strip()[:10]
             if status == 'interview':
+                alert_id = f"job-int-{job['id']}"
+                is_alert_read = alert_id in read_job_alerts
+                if not is_alert_read:
+                    unread_count += 1
                 items.append({
-                    'id': f"job-int-{job['id']}",
+                    'id': alert_id,
                     'kind': 'job_alert',
                     'source_type': 'interview',
                     'title': f"Interview Stage: {job.get('title') or 'Role'}",
@@ -11549,14 +12485,18 @@ def api_get_notifications():
                     'note': (job.get('notes') or 'Prepare for your upcoming interview round.')[:140],
                     'remind_at': deadline or '',
                     'is_due': False,
-                    'is_read': True,
+                    'is_read': is_alert_read,
                     'calendar_synced': False,
                     'calendar_url': '',
                     'action_url': url_for('job_details', job_id=job['id']),
                 })
             elif deadline and today_str <= deadline <= week_ahead_str and status in ('new', 'applied'):
+                alert_id = f"job-dl-{job['id']}"
+                is_alert_read = alert_id in read_job_alerts
+                if not is_alert_read:
+                    unread_count += 1
                 items.append({
-                    'id': f"job-dl-{job['id']}",
+                    'id': alert_id,
                     'kind': 'job_alert',
                     'source_type': 'deadline',
                     'title': f"Deadline Soon ({deadline}): {job.get('title') or 'Role'}",
@@ -11564,7 +12504,7 @@ def api_get_notifications():
                     'note': f"Application deadline coming up at {job.get('company') or 'employer'}.",
                     'remind_at': deadline,
                     'is_due': deadline == today_str,
-                    'is_read': True,
+                    'is_read': is_alert_read,
                     'calendar_synced': False,
                     'calendar_url': '',
                     'action_url': url_for('job_details', job_id=job['id']),
@@ -11585,6 +12525,26 @@ def api_get_notifications():
 def api_mark_all_notifications_read():
     job_db = JobDatabase()
     job_db.mark_all_reminders_read(current_user.id)
+    payload = request.get_json(silent=True) or {}
+    incoming_ids = payload.get('job_alert_ids')
+    if isinstance(incoming_ids, list):
+        read_set = set(session.get('read_job_alert_ids') or [])
+        for aid in incoming_ids:
+            if isinstance(aid, str) and aid.startswith(('job-int-', 'job-dl-')):
+                read_set.add(aid)
+        session['read_job_alert_ids'] = list(read_set)[-100:]
+    else:
+        # Mark all current interview/deadline job alerts as read
+        try:
+            user_jobs, _ = job_db.get_jobs_for_user(current_user.id, limit=50, sort_by='found_date', sort_order='DESC')
+            read_set = set(session.get('read_job_alert_ids') or [])
+            for job in user_jobs:
+                if (job.get('status') or '').lower() == 'interview':
+                    read_set.add(f"job-int-{job['id']}")
+                read_set.add(f"job-dl-{job['id']}")
+            session['read_job_alert_ids'] = list(read_set)[-100:]
+        except Exception:
+            pass
     return jsonify({'success': True})
 
 

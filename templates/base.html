@@ -313,6 +313,7 @@
                             <div class="flex items-center gap-1.5 min-w-0">
                                 <span class="material-symbols-outlined text-[16px] text-primary shrink-0">notifications_active</span>
                                 <span class="font-headline-md text-[13px] font-bold text-on-surface truncate">Notifications & Reminders</span>
+                                <span id="global-notif-header-count" class="hidden font-data-mono text-[9.5px] px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30 font-bold shrink-0 tabular-nums">0</span>
                             </div>
                             <button type="button" id="global-notif-read-all"
                                     class="font-data-mono text-[10px] font-semibold text-primary hover:underline cursor-pointer shrink-0"
@@ -703,12 +704,21 @@
                 const data = await res.json();
                 const items = Array.isArray(data.notifications) ? data.notifications : [];
                 const count = Number(data.unread_count || 0);
+                window._latestJobAlertIds = items
+                    .filter((it) => it && it.kind === 'job_alert' && it.id)
+                    .map((it) => String(it.id));
 
+                const headerCount = document.getElementById('global-notif-header-count');
                 if (count > 0) {
-                    badge.textContent = count > 9 ? '9+' : String(count);
+                    badge.textContent = count > 99 ? '99+' : String(count);
                     badge.style.display = 'inline-block';
+                    if (headerCount) {
+                        headerCount.textContent = String(count);
+                        headerCount.classList.remove('hidden');
+                    }
                 } else {
                     badge.style.display = 'none';
+                    if (headerCount) headerCount.classList.add('hidden');
                 }
 
                 if (items.length === 0) {
@@ -722,9 +732,11 @@
                     return;
                 }
 
-                listEl.innerHTML = items.map((item) => {
+                listEl.innerHTML = items.map((item, idx) => {
                     const isReminder = item.kind === 'reminder';
                     const isWelcome = String(item.source_type || '').startsWith('welcome_');
+                    const isUnread = !item.is_read;
+                    const numBadge = `<span class="font-data-mono text-[9.5px] font-bold w-4 h-4 rounded-full inline-flex items-center justify-center shrink-0 tabular-nums ${isUnread ? 'bg-primary/15 text-primary border border-primary/35' : 'bg-surface-container-high text-on-surface-variant border border-outline-variant/60'}">${idx + 1}</span>`;
                     const badgeHtml = item.is_due
                         ? `<span style="background: rgba(225, 29, 72, 0.14); color: #e11d48; border: 1px solid rgba(225, 29, 72, 0.35); padding: 1px 6px; border-radius: 999px; font-size: 9px; font-weight: 800; text-transform: uppercase;">Due</span>`
                         : (isWelcome
@@ -743,9 +755,12 @@
                         : '';
 
                     return `
-                        <div class="p-2.5 rounded-xl border border-outline-variant/70 bg-surface space-y-1.5">
+                        <div class="p-2.5 rounded-xl border ${isUnread ? 'border-primary/40 bg-primary/5' : 'border-outline-variant/70 bg-surface'} space-y-1.5">
                             <div class="flex items-start justify-between gap-2">
-                                <a href="${escHtml(item.action_url || '/dashboard')}" class="text-[12px] font-bold text-on-surface hover:text-primary leading-snug line-clamp-2">${escHtml(item.title)}</a>
+                                <div class="flex items-start gap-2 min-w-0">
+                                    ${numBadge}
+                                    <a href="${escHtml(item.action_url || '/dashboard')}" class="text-[12px] font-bold text-on-surface hover:text-primary leading-snug line-clamp-2">${escHtml(item.title)}</a>
+                                </div>
                                 ${badgeHtml}
                             </div>
                             ${item.note ? `<p class="text-[11px] text-on-surface-variant leading-snug line-clamp-2">${escHtml(item.note)}</p>` : ''}
@@ -815,7 +830,11 @@
             readAllBtn.addEventListener('click', async (e) => {
                 e.stopPropagation();
                 try {
-                    await fetch('/api/notifications/read-all', { method: 'POST' });
+                    await fetch('/api/notifications/read-all', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                        body: JSON.stringify({ job_alert_ids: window._latestJobAlertIds || [] })
+                    });
                     loadNotifications();
                 } catch (err) {}
             });

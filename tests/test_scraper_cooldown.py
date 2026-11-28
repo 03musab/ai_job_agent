@@ -72,48 +72,48 @@ class ScraperCooldownTestCase(unittest.TestCase):
         g.pop("_login_user", None)
         return uid
 
-    def test_01_progressive_cooldown_schedule_15_30_30_30(self):
-        """1st scrape completion triggers 15s cooldown; 2nd, 3rd, 4th each trigger 30s."""
+    def test_01_progressive_cooldown_schedule_120_180(self):
+        """1st scrape completion triggers 120s cooldown; 2nd, 3rd, 4th each trigger 180s."""
         uid = self._create_and_login("cd_user_1", "cd1@example.com")
         db = CooldownTestDatabase()
 
-        # Before any scrape: ready, next cooldown will be 15s
+        # Before any scrape: ready, next cooldown will be 120s
         initial = db.get_scrape_cooldown_status(uid, now=1000.0)
         self.assertTrue(initial["can_scrape"])
         self.assertEqual(initial["cooldown_remaining"], 0)
         self.assertEqual(initial["completed_count"], 0)
-        self.assertEqual(initial["next_cooldown_seconds"], 15)
+        self.assertEqual(initial["next_cooldown_seconds"], 120)
 
-        # 1st completion -> 15s
+        # 1st completion -> 120s
         c1 = db.record_scrape_completion(uid, now=1000.0)
         self.assertEqual(c1["completed_count"], 1)
-        self.assertEqual(c1["cooldown_seconds"], 15)
-        self.assertEqual(c1["cooldown_remaining"], 15)
-        self.assertEqual(c1["next_cooldown_seconds"], 30)
+        self.assertEqual(c1["cooldown_seconds"], 120)
+        self.assertEqual(c1["cooldown_remaining"], 120)
+        self.assertEqual(c1["next_cooldown_seconds"], 180)
 
-        # At t=1010s -> still 5s remaining
-        mid1 = db.get_scrape_cooldown_status(uid, now=1010.0)
+        # At t=1100s -> still 20s remaining
+        mid1 = db.get_scrape_cooldown_status(uid, now=1100.0)
         self.assertFalse(mid1["can_scrape"])
-        self.assertEqual(mid1["cooldown_remaining"], 5)
+        self.assertEqual(mid1["cooldown_remaining"], 20)
 
-        # At t=1016s -> unlocked
-        after1 = db.get_scrape_cooldown_status(uid, now=1016.0)
+        # At t=1121s -> unlocked
+        after1 = db.get_scrape_cooldown_status(uid, now=1121.0)
         self.assertTrue(after1["can_scrape"])
         self.assertEqual(after1["cooldown_remaining"], 0)
 
-        # 2nd, 3rd, 4th completions -> 30s each
-        for expected_count, base_t in ((2, 1020.0), (3, 1060.0), (4, 1100.0)):
+        # 2nd, 3rd, 4th completions -> 180s each
+        for expected_count, base_t in ((2, 1200.0), (3, 1400.0), (4, 1600.0)):
             c = db.record_scrape_completion(uid, now=base_t)
             self.assertEqual(c["completed_count"], expected_count)
-            self.assertEqual(c["cooldown_seconds"], 30)
-            self.assertEqual(c["cooldown_remaining"], 30)
-            self.assertEqual(c["next_cooldown_seconds"], 30)
+            self.assertEqual(c["cooldown_seconds"], 180)
+            self.assertEqual(c["cooldown_remaining"], 180)
+            self.assertEqual(c["next_cooldown_seconds"], 180)
 
-            blocked = db.get_scrape_cooldown_status(uid, now=base_t + 20.0)
+            blocked = db.get_scrape_cooldown_status(uid, now=base_t + 100.0)
             self.assertFalse(blocked["can_scrape"])
-            self.assertEqual(blocked["cooldown_remaining"], 10)
+            self.assertEqual(blocked["cooldown_remaining"], 80)
 
-            unlocked = db.get_scrape_cooldown_status(uid, now=base_t + 31.0)
+            unlocked = db.get_scrape_cooldown_status(uid, now=base_t + 181.0)
             self.assertTrue(unlocked["can_scrape"])
             self.assertEqual(unlocked["cooldown_remaining"], 0)
 
@@ -142,16 +142,16 @@ class ScraperCooldownTestCase(unittest.TestCase):
                 "",
                 "fast",
             )
-        self.assertEqual(res["cooldown_seconds"], 15)
+        self.assertEqual(res["cooldown_seconds"], 120)
         self.assertEqual(res["completed_count"], 1)
 
-        # /api/scrape_cooldown reports active 15s cooldown
+        # /api/scrape_cooldown reports active 120s cooldown
         cd_api = self.client.get("/api/scrape_cooldown")
         self.assertEqual(cd_api.status_code, 200)
         cd_json = cd_api.get_json()
         self.assertFalse(cd_json["can_scrape"])
         self.assertGreater(cd_json["cooldown_remaining"], 0)
-        self.assertLessEqual(cd_json["cooldown_remaining"], 15)
+        self.assertLessEqual(cd_json["cooldown_remaining"], 120)
 
         # /start_scrape blocked with 429
         r_start = self.client.post("/start_scrape", data={"search_terms": "Python", "scan_mode": "fast"})
@@ -170,7 +170,7 @@ class ScraperCooldownTestCase(unittest.TestCase):
         self.assertGreater(r_preset.get_json()["cooldown_remaining"], 0)
 
         # Fast-forward expiry in DB so cooldown is over
-        db.record_scrape_completion(uid, now=time.time() - 40.0)
+        db.record_scrape_completion(uid, now=time.time() - 200.0)
         # Preset Play unlocks again (200) and /start_scrape works cleanly
         r_preset_after = self.client.post(f"/apply_profile/{profile_id}", headers={"Accept": "application/json"})
         self.assertEqual(r_preset_after.status_code, 200)
@@ -233,6 +233,120 @@ class ScraperCooldownTestCase(unittest.TestCase):
         with patch("app._dispatch_background_task", return_value=SimpleNamespace(id="user-b-task")):
             r_start_b = self.client.post("/start_scrape", data={"search_terms": "Golang", "scan_mode": "fast"})
         self.assertEqual(r_start_b.status_code, 200)
+
+    def test_05_multi_city_experience_and_contract_format_filters(self):
+        """Multi-city locations, bare numeric experience ('1'), and contract format ('Full-time') work end-to-end."""
+        from app import EnhancedJobScraper, Job
+
+        scraper = EnhancedJobScraper(
+            search_terms=["React"],
+            location="Mumbai, Hyderabad",
+            experience="1",
+            job_type="Full-time",
+            user_id=1,
+            scan_mode="fast",
+        )
+        self.assertEqual(scraper.locations, ["Mumbai", "Hyderabad"])
+        self.assertEqual(scraper.user_exp_range, (1, 1))
+        self.assertEqual(scraper._linkedin_experience_filter(), "2,3")
+        self.assertEqual(scraper._linkedin_job_type_filter(), "F")
+
+        # Location matching works for both Mumbai and Hyderabad, rejects unrelated cities
+        self.assertTrue(scraper._location_matches("Mumbai, Maharashtra, India"))
+        self.assertTrue(scraper._location_matches("Hyderabad, Telangana, India"))
+        self.assertFalse(scraper._location_matches("Austin, TX"))
+
+        # Experience matching keeps 0-2 yr roles, rejects Senior / 5+ yr roles
+        junior_job = scraper._create_job_object_from_raw_data({
+            "title": "React Frontend Developer",
+            "company": "FinTech Co",
+            "location": "Hyderabad, India",
+            "link": "https://example.com/1",
+            "description": "Looking for 0-2 years of React and TypeScript experience.",
+            "job_type": "Full-time",
+            "source": "LinkedIn",
+        })
+        senior_job = scraper._create_job_object_from_raw_data({
+            "title": "Senior React Engineer",
+            "company": "BigCo",
+            "location": "Mumbai, India",
+            "link": "https://example.com/2",
+            "description": "Requires 6+ years of production React architecture.",
+            "job_type": "Full-time",
+            "source": "LinkedIn",
+        })
+        intern_job = scraper._create_job_object_from_raw_data({
+            "title": "React Developer Intern",
+            "company": "Startup",
+            "location": "Mumbai, India",
+            "link": "https://example.com/3",
+            "description": "6 month paid internship with stipend.",
+            "job_type": "",
+            "source": "LinkedIn",
+        })
+        self.assertTrue(scraper._matches_experience_filter(junior_job))
+        self.assertFalse(scraper._matches_experience_filter(senior_job))
+        self.assertEqual(intern_job.job_type, "Internship")
+        self.assertTrue(scraper._matches_job_type_filter(junior_job))
+        self.assertFalse(scraper._matches_job_type_filter(intern_job))
+
+    def test_06_admin_has_no_scrape_cooldown(self):
+        """Admin users (ADMIN_USERNAMES or role='admin') have 0s cooldown and are never rate-limited by cooldown."""
+        admin_uid = self._create_and_login("superadmin_cd", "superadmin_cd@example.com")
+        db = CooldownTestDatabase()
+
+        with patch.dict(os.environ, {"ADMIN_USERNAMES": "superadmin_cd"}):
+            initial = db.get_scrape_cooldown_status(admin_uid, now=1000.0)
+            self.assertTrue(initial["can_scrape"])
+            self.assertEqual(initial["cooldown_remaining"], 0)
+            self.assertEqual(initial["next_cooldown_seconds"], 0)
+            self.assertTrue(initial.get("is_admin_exempt"))
+
+            # Completing a scrape produces 0s cooldown for admin
+            c1 = db.record_scrape_completion(admin_uid, now=1000.0)
+            self.assertEqual(c1["cooldown_seconds"], 0)
+            self.assertEqual(c1["cooldown_remaining"], 0)
+            self.assertEqual(c1["next_cooldown_seconds"], 0)
+            self.assertTrue(c1["can_scrape"])
+
+            # Admin can immediately start another scrape via /start_scrape
+            with patch("app._dispatch_background_task", return_value=SimpleNamespace(id="admin-task-2")):
+                resp = self.client.post("/start_scrape", data={"search_terms": "React", "scan_mode": "fast"})
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.get_json()["next_cooldown_seconds"], 0)
+
+    def test_07_fuzzy_city_typo_modern_skills_and_jobspy_mapping(self):
+        """Typo cities like 'Delhi, banglore' normalize cleanly, modern skills extract accurately, and JobSpy maps params."""
+        from app import EnhancedJobScraper
+
+        scraper = EnhancedJobScraper(
+            search_terms=["React"],
+            location="Delhi, banglore",
+            experience="1",
+            job_type="Full-time",
+            user_id=1,
+            scan_mode="fast",
+        )
+        self.assertEqual(scraper.locations, ["Delhi", "Bengaluru"])
+        self.assertEqual(scraper._infer_country_for_city("Bengaluru"), "India")
+        self.assertEqual(scraper._infer_country_for_city("Delhi"), "India")
+        self.assertEqual(scraper._jobspy_job_type_filter(), "fulltime")
+        self.assertTrue(scraper._location_matches("Bangalore Urban, Karnataka, India"))
+        self.assertTrue(scraper._location_matches("New Delhi, Delhi, India"))
+
+        job = scraper._create_job_object_from_raw_data({
+            "title": "Frontend Developer (React / Next.js)",
+            "company": "Razorpay",
+            "location": "Bengaluru, Karnataka",
+            "link": "https://example.com/react-1",
+            "description": "Build web apps with React, Next.js, TypeScript, Tailwind CSS, Vite, Zustand, and Playwright. 1-2 years experience.",
+            "job_type": "Full-time",
+            "source": "Indeed",
+        })
+        extracted = {s.lower() for s in job.skills}
+        for expected in ("react", "next.js", "typescript", "tailwind css", "vite", "zustand", "playwright"):
+            self.assertIn(expected, extracted)
+        self.assertNotIn("go", extracted)  # word-boundary guard prevents false match on 'go'
 
 
 if __name__ == "__main__":

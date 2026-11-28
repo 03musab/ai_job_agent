@@ -131,11 +131,78 @@ def test_update_job_status_and_notes_passes_bool_for_postgres(monkeypatch):
     assert params[0] == "applied"
     assert params[1] == "Applied via site"
     assert type(params[2]) is bool and params[2] is True
-    assert params[3:] == (42, 7)
+    assert params[3:] == (42, 7, 7)
 
     assert db_inst.update_job_status_and_notes(42, 7, "saved", "") is True
     _, params_saved = captured[-1]
     assert type(params_saved[2]) is bool and params_saved[2] is False
+
+
+def test_seeker_can_update_status_on_recruiter_job_without_mutating_listing(tmp_path):
+    from werkzeug.security import generate_password_hash
+    import app as app_module
+
+    db_file = str(tmp_path / "status_test.db")
+    db_inst = app_module.JobDatabase(db_path=db_file)
+    recruiter_id = db_inst.add_user(
+        "rec_owner",
+        generate_password_hash("password123"),
+        role="recruiter",
+        email="rec_owner@example.com",
+        account_status="active",
+        onboarding_completed=True,
+    )
+    seeker_id = db_inst.add_user(
+        "seeker_user",
+        generate_password_hash("password123"),
+        role="seeker",
+        email="seeker_user@example.com",
+        account_status="active",
+        onboarding_completed=True,
+    )
+    db_inst.add_job(
+        app_module.Job(
+            title="Native Recruiter Role",
+            company="Acme Corp",
+            location="Remote",
+            salary="$140k",
+            link="https://example.com/native-role",
+            description="Great role",
+            keywords=["Python"],
+            skills=["python"],
+            experience="2 yrs",
+            job_type="Full-time",
+            posted_date="Today",
+            source="Recruiter",
+            deadline="N/A",
+        ),
+        user_id=recruiter_id,
+        posted_by_recruiter_id=recruiter_id,
+        sync_calendar=False,
+    )
+
+    seeker_jobs, _ = db_inst.get_jobs_for_user(seeker_id, limit=10)
+    assert len(seeker_jobs) == 1
+    job_id = seeker_jobs[0]["id"]
+
+    # Seeker updates pipeline status & notes on the recruiter's job
+    assert db_inst.update_job_status_and_notes(job_id, seeker_id, "interview", "Phone screen Friday") is True
+
+    # Seeker sees their updated status & notes
+    refreshed_seeker_jobs, _ = db_inst.get_jobs_for_user(seeker_id, limit=10, status_filter="interview")
+    assert len(refreshed_seeker_jobs) == 1
+    assert refreshed_seeker_jobs[0]["status"] == "interview"
+    assert refreshed_seeker_jobs[0]["notes"] == "Phone screen Friday"
+    assert refreshed_seeker_jobs[0]["applied"] == 1
+
+    # Status counts reflect the seeker's personal pipeline status
+    counts = db_inst.get_job_status_counts(seeker_id)
+    assert counts["interview"] == 1
+
+    # Recruiter's underlying listing status is NOT mutated
+    recruiter_jobs, _ = db_inst.get_jobs_for_user(recruiter_id, limit=10)
+    assert recruiter_jobs[0]["status"] == "new"
+    assert recruiter_jobs[0]["notes"] == ""
 
 
 def test_update_user_settings_passes_bool_for_postgres(monkeypatch):
@@ -225,6 +292,67 @@ def test_assisted_apply_returns_working_copilot_kit(monkeypatch):
     assert "Acme Corp" in payload["cover_letter"]
     assert payload["bookmarklet_href"].startswith("javascript:")
     assert len(payload["screening_answers"]) >= 3
+    assert payload["beta"] is True
+
+
+def test_assisted_apply_cooldown_persists_across_different_job_posts(tmp_path, monkeypatch):
+    from werkzeug.security import generate_password_hash
+    import app as app_module
+
+    db_file = str(tmp_path / "assisted_cd.db")
+    db_inst = app_module.JobDatabase(db_path=db_file)
+    uid = db_inst.add_user(
+        "beta_tester",
+        generate_password_hash("Password123!"),
+        role="seeker",
+        email="beta_tester@example.com",
+        account_status="active",
+        onboarding_completed=True,
+    )
+    for idx, title in ((1, "React Dev A"), (2, "React Dev B")):
+        db_inst.add_job(
+            app_module.Job(
+                title=title,
+                company=f"Co{idx}",
+                location="Bengaluru",
+                salary="12 LPA",
+                link=f"https://example.com/job/{idx}",
+                description="React full-time role",
+                keywords=["React"],
+                skills=["react"],
+                experience="1 yr",
+                job_type="Full-time",
+                posted_date="Today",
+                source="LinkedIn",
+                deadline="N/A",
+            ),
+            user_id=uid,
+            sync_calendar=False,
+        )
+    jobs, _ = db_inst.get_jobs_for_user(uid, limit=5)
+    assert len(jobs) == 2
+    job_a, job_b = jobs[0]["id"], jobs[1]["id"]
+
+    # First call on Job A succeeds and starts global 300s cooldown
+    status_before = db_inst.get_assisted_apply_cooldown_status(uid, now=1000.0)
+    assert status_before["can_generate"] is True
+    after_a = db_inst.record_assisted_apply_usage(uid, job_a, now=1000.0)
+    assert after_a["cooldown_remaining"] == app_module.ASSISTED_APPLY_COOLDOWN_SECONDS
+    assert after_a["cooldown_remaining"] >= 300
+
+    # Switching to Job B still sees active cooldown!
+    status_on_b = db_inst.get_assisted_apply_cooldown_status(uid, now=1050.0)
+    assert status_on_b["can_generate"] is False
+    assert status_on_b["cooldown_remaining"] == app_module.ASSISTED_APPLY_COOLDOWN_SECONDS - 50
+    assert status_on_b["last_job_id"] == job_a
+    assert status_on_b["beta"] is True
+
+    # After cooldown expires, user can generate again
+    status_expired = db_inst.get_assisted_apply_cooldown_status(
+        uid, now=1000.0 + app_module.ASSISTED_APPLY_COOLDOWN_SECONDS + 1
+    )
+    assert status_expired["can_generate"] is True
+    assert status_expired["cooldown_remaining"] == 0
 
 
 def test_register_validates_password_rules_and_preserves_email():

@@ -725,6 +725,7 @@
         const cooldownSubtext = document.getElementById('scraper-cooldown-subtext');
         const cooldownBar = document.getElementById('scraper-cooldown-bar');
         const COOLDOWN_STORAGE_KEY = 'jobsnap_scraper_cooldown_u{{ current_user.id }}';
+        const IS_ADMIN_USER = {{ 'true' if current_user.is_admin else 'false' }};
 
         let eventSource = null;
         let pollTimer = null;
@@ -734,12 +735,12 @@
             cooldownUntilMs: 0,
             cooldownTotalSec: 0,
             completedCount: 0,
-            nextCooldownSec: 15,
+            nextCooldownSec: IS_ADMIN_USER ? 0 : 120,
             tickInterval: null
         };
 
         function getCooldownRemainingSec() {
-            if (!cooldownState.cooldownUntilMs) return 0;
+            if (IS_ADMIN_USER || !cooldownState.cooldownUntilMs) return 0;
             const diffMs = cooldownState.cooldownUntilMs - Date.now();
             return diffMs > 0 ? Math.ceil(diffMs / 1000) : 0;
         }
@@ -760,7 +761,7 @@
                 const cached = JSON.parse(localStorage.getItem(COOLDOWN_STORAGE_KEY) || '{}');
                 if (cached.cooldownUntilMs && cached.cooldownUntilMs > Date.now()) {
                     cooldownState.cooldownUntilMs = Number(cached.cooldownUntilMs) || 0;
-                    cooldownState.cooldownTotalSec = Number(cached.cooldownTotalSec) || 15;
+                    cooldownState.cooldownTotalSec = Number(cached.cooldownTotalSec) || 120;
                 }
                 if (typeof cached.completedCount === 'number') {
                     cooldownState.completedCount = cached.completedCount;
@@ -810,7 +811,7 @@
                     if (scrapeBtnText) scrapeBtnText.textContent = 'Searching...';
                     if (scrapeBtnIcon) scrapeBtnIcon.textContent = 'progress_activity';
                 } else if (rem > 0) {
-                    if (scrapeBtnText) scrapeBtnText.textContent = `Cooldown (${rem}s)`;
+                    if (scrapeBtnText) scrapeBtnText.textContent = `Wait ${rem}s`;
                     if (scrapeBtnIcon) scrapeBtnIcon.textContent = 'hourglass_top';
                 } else {
                     if (scrapeBtnText) scrapeBtnText.textContent = 'Start Search';
@@ -821,13 +822,13 @@
             if (scraperStatusBadge) {
                 if (cooldownState.active) {
                     scraperStatusBadge.textContent = 'Scanning';
-                    scraperStatusBadge.className = 'font-data-mono text-[9px] px-1.5 py-0.5 rounded bg-primary/15 text-primary border border-primary/35 font-bold uppercase';
+                    scraperStatusBadge.className = 'font-data-mono text-[9px] px-1.5 py-0.5 rounded bg-primary/15 text-primary border border-primary/35 font-bold uppercase whitespace-nowrap shrink-0 tabular-nums';
                 } else if (rem > 0) {
                     scraperStatusBadge.textContent = `Wait ${rem}s`;
-                    scraperStatusBadge.className = 'font-data-mono text-[9px] px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-bold uppercase';
+                    scraperStatusBadge.className = 'font-data-mono text-[9px] px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-bold uppercase whitespace-nowrap shrink-0 tabular-nums';
                 } else {
                     scraperStatusBadge.textContent = 'Active';
-                    scraperStatusBadge.className = 'font-data-mono text-[9px] px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/25 font-bold uppercase';
+                    scraperStatusBadge.className = 'font-data-mono text-[9px] px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/25 font-bold uppercase whitespace-nowrap shrink-0 tabular-nums';
                 }
             }
 
@@ -835,7 +836,7 @@
                 if (!cooldownState.active && rem > 0) {
                     cooldownBanner.classList.remove('hidden');
                     if (cooldownLabel) cooldownLabel.textContent = `Cooldown: ${rem}s`;
-                    if (cooldownSubtext) cooldownSubtext.textContent = 'Search & presets paused';
+                    if (cooldownSubtext) cooldownSubtext.textContent = 'Presets paused';
                     if (cooldownBar) {
                         const denom = Math.max(cooldownState.cooldownTotalSec || rem, 1);
                         const pct = Math.max(0, Math.min(100, (rem / denom) * 100));
@@ -997,9 +998,12 @@
             stopActiveStreams();
             cooldownState.active = false;
 
-            const fallbackNextSec = (cooldownState.completedCount === 0) ? 15 : 30;
-            const cdSec = Number(payload && payload.cooldown_seconds) || fallbackNextSec;
-            const cdUntil = (payload && payload.cooldown_until) ? Number(payload.cooldown_until) : ((Date.now() / 1000) + cdSec);
+            const fallbackNextSec = IS_ADMIN_USER ? 0 : ((cooldownState.completedCount === 0) ? 120 : 180);
+            const hasServerCd = payload && typeof payload.cooldown_seconds === 'number';
+            const cdSec = IS_ADMIN_USER ? 0 : (hasServerCd ? payload.cooldown_seconds : fallbackNextSec);
+            const cdUntil = cdSec > 0
+                ? ((payload && payload.cooldown_until) ? Number(payload.cooldown_until) : ((Date.now() / 1000) + cdSec))
+                : 0;
             const completedCnt = (payload && typeof payload.completed_count === 'number')
                 ? payload.completed_count
                 : (cooldownState.completedCount + 1);
@@ -1010,13 +1014,14 @@
                 cooldown_seconds: cdSec,
                 cooldown_until: cdUntil,
                 completed_count: completedCnt,
-                next_cooldown_seconds: 30
+                next_cooldown_seconds: IS_ADMIN_USER ? 0 : 180
             });
 
-            updateProgressUI(100, `Complete! Next scan in ${cdSec}s -refreshing...`);
+            updateProgressUI(100, cdSec > 0 ? `Complete! Next scan in ${cdSec}s - refreshing...` : 'Complete! Refreshing...');
             if (window.snapyToast) {
                 const summary = (payload && payload.message) || 'Job scan complete!';
-                window.snapyToast(`${summary} Cooldown: ${cdSec}s.`, { mood: 'happy', title: 'Scan Complete' });
+                const toastMsg = cdSec > 0 ? `${summary} Cooldown: ${cdSec}s.` : summary;
+                window.snapyToast(toastMsg, { mood: 'happy', title: 'Scan Complete' });
             }
             setTimeout(() => redirectToFreshDashboard(), 600);
         }

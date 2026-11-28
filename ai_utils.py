@@ -57,11 +57,27 @@ _CEREBRAS_CACHE_TTL = 600.0  # 10 minutes
 # In-memory per-model cooldown tracker: { "provider:model_id": unix_timestamp_until }
 # Prevents wasting latency on models that recently returned 429 (quota/RPM) or 404 (not found).
 _MODEL_COOLDOWN_UNTIL = {}
+_PROVIDER_COOLDOWN_UNTIL = {}
 
 
 def reset_model_cooldowns():
-    """Clears all cached per-model rate-limit/404 cooldowns."""
+    """Clears all cached per-model and per-provider rate-limit/404/billing cooldowns."""
     _MODEL_COOLDOWN_UNTIL.clear()
+    _PROVIDER_COOLDOWN_UNTIL.clear()
+
+
+def _is_provider_on_cooldown(provider: str) -> bool:
+    until = _PROVIDER_COOLDOWN_UNTIL.get(provider, 0.0)
+    if until <= 0.0:
+        return False
+    if time.time() >= until:
+        _PROVIDER_COOLDOWN_UNTIL.pop(provider, None)
+        return False
+    return True
+
+
+def _mark_provider_cooldown(provider: str, seconds: float = 3600.0):
+    _PROVIDER_COOLDOWN_UNTIL[provider] = time.time() + seconds
 
 
 def _is_model_on_cooldown(provider: str, model_id: str) -> bool:
@@ -160,10 +176,11 @@ def _is_non_retryable_error(err: Exception) -> bool:
 
 
 def _is_provider_fatal_error(err: Exception) -> bool:
-    # Only auth/key failures kill the entire provider; 429/quota & 404 are per-model so we seamlessly rotate models
+    # Auth/key/billing failures kill the entire provider; 429/quota & 404 are per-model so we seamlessly rotate models
     msg = str(err).lower()
     return any(tok in msg for tok in (
-        "api key", "invalid_api_key", "401", "403", "unauthorized", "forbidden",
+        "api key", "invalid_api_key", "401", "402", "403",
+        "unauthorized", "forbidden", "payment_required", "payment required",
     ))
 
 
@@ -210,7 +227,7 @@ def safe_ai_request(system_prompt, user_prompt, model="gemini-3.5-flash-lite", r
     normalized_model = _LEGACY_MODEL_ALIASES.get(raw_model, (model or "gemini-3.5-flash-lite").strip())
 
     def _run_cerebras_candidates():
-        if not cerebras_key:
+        if not cerebras_key or _is_provider_on_cooldown("cerebras"):
             return None
         client = Cerebras(api_key=cerebras_key, timeout=timeout)
 
@@ -267,6 +284,7 @@ def safe_ai_request(system_prompt, user_prompt, model="gemini-3.5-flash-lite", r
                         continue
                     _mark_model_cooldown("cerebras", selected_model, e)
                     if _is_provider_fatal_error(e):
+                        _mark_provider_cooldown("cerebras", 3600.0)
                         provider_fatal = True
                         break
                     if _is_non_retryable_error(e):
