@@ -1943,6 +1943,17 @@ class JobDatabase:
             )
         ''')
 
+        # --- Early Access Pro Whitelist (auto-grants Pro badge on signup/login) ---
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS early_access_pro_emails (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT UNIQUE NOT NULL,
+                full_name TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            )
+        ''')
+        self._seed_early_access_pro_emails(cursor)
+
         # --- Beta Bug Reports Table (Snapy Quick Bug Reporter) ---
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS bug_reports (
@@ -2446,6 +2457,88 @@ class JobDatabase:
         finally:
             conn.close()
 
+    @staticmethod
+    def _seed_early_access_pro_emails(cursor) -> None:
+        """Seed early_access_pro_emails from jobsnap_waitlist_contacts.csv and EARLY_ACCESS_PRO_EMAILS env var."""
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        entries: Dict[str, str] = {}
+
+        csv_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'jobsnap_waitlist_contacts.csv')
+        if os.path.isfile(csv_path):
+            try:
+                with open(csv_path, 'r', encoding='utf-8-sig', newline='') as fh:
+                    for row in csv.DictReader(fh):
+                        em = (row.get('Email') or row.get('email') or '').strip().lower()
+                        nm = (row.get('Name') or row.get('name') or '').strip()
+                        if em and '@' in em:
+                            entries[em] = nm
+            except Exception as csv_err:
+                logger.debug(f"Could not read early access CSV: {csv_err}")
+
+        for raw_em in (os.environ.get('EARLY_ACCESS_PRO_EMAILS') or '').split(','):
+            em = raw_em.strip().lower()
+            if em and '@' in em and em not in entries:
+                entries[em] = ''
+
+        for em, nm in entries.items():
+            try:
+                cursor.execute(
+                    "INSERT OR IGNORE INTO early_access_pro_emails (email, full_name, created_at) VALUES (?, ?, ?)",
+                    (em, nm, now_iso),
+                )
+            except Exception:
+                pass
+
+        if entries:
+            try:
+                cursor.execute(
+                    """
+                    UPDATE users
+                    SET is_pro = TRUE
+                    WHERE LOWER(COALESCE(email, '')) IN (SELECT email FROM early_access_pro_emails)
+                      AND (is_pro IS NULL OR is_pro = FALSE)
+                    """
+                )
+            except Exception:
+                pass
+
+    def is_early_access_pro_email(self, email: Optional[str]) -> bool:
+        """Return True if the given email is on the Early Access Pro whitelist."""
+        clean = (email or '').strip().lower()
+        if not clean or '@' not in clean:
+            return False
+        env_set = {
+            e.strip().lower()
+            for e in (os.environ.get('EARLY_ACCESS_PRO_EMAILS') or '').split(',')
+            if e.strip()
+        }
+        if clean in env_set:
+            return True
+        conn = connect_database(self.db_path, timeout=10)
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT 1 FROM early_access_pro_emails WHERE email = ? LIMIT 1", (clean,))
+            return cursor.fetchone() is not None
+        except Exception:
+            return False
+        finally:
+            conn.close()
+
+    def ensure_early_access_pro_status(self, user_id: int, email: Optional[str]) -> bool:
+        """Upgrade an existing user to is_pro=TRUE if their email is in the Early Access Pro whitelist."""
+        if not user_id or not self.is_early_access_pro_email(email):
+            return False
+        conn = connect_database(self.db_path, timeout=10)
+        try:
+            cursor = conn.cursor()
+            cursor.execute("UPDATE users SET is_pro = TRUE WHERE id = ?", (user_id,))
+            conn.commit()
+            return True
+        except Exception:
+            return False
+        finally:
+            conn.close()
+
     def add_user(self, username: str, password_hash: str, role: str = 'seeker',
                  email: Optional[str] = None, is_pro: bool = False,
                  account_status: str = 'active',
@@ -2459,6 +2552,8 @@ class JobDatabase:
         if not clean_username or not self.is_username_available(clean_username):
             logger.warning(f"Username already exists or invalid: {username}")
             return None
+        if not is_pro and clean_email and self.is_early_access_pro_email(clean_email):
+            is_pro = True
         conn = connect_database(self.db_path, timeout=10)
         cursor = conn.cursor()
         try:

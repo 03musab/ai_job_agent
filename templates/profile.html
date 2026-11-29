@@ -10,13 +10,16 @@
                 <span class="font-data-mono text-[10px] text-on-surface-variant uppercase tracking-widest">Candidate Credentials</span>
                 <span class="w-1.5 h-1.5 rounded-full bg-primary"></span>
             </div>
-            <h1 class="font-headline-lg text-on-surface text-[20px] font-bold">Profile Settings</h1>
-            {% if current_user.is_pro %}
-            <span class="inline-flex items-center gap-1.5 mt-2 font-data-mono text-[11px] px-2.5 py-1.5 rounded-full bg-amber-100 dark:bg-amber-400/15 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-400/40 uppercase font-bold tracking-wider shadow-sm">
-                <span class="material-symbols-outlined text-[15px]">verified</span> Pro member
-            </span>
-            {% endif %}
-            <p class="font-body-sm text-[12px] text-on-surface-variant">
+            <div class="flex flex-wrap items-center gap-2.5">
+                <h1 class="font-headline-lg text-on-surface text-[20px] font-bold">Profile Settings</h1>
+                {% if current_user.is_pro %}
+                <span class="inline-flex items-center gap-1.5 font-data-mono text-[10.5px] px-2.5 py-1 rounded-full bg-gradient-to-r from-amber-100 to-yellow-100 dark:from-amber-400/20 dark:to-yellow-500/15 text-amber-900 dark:text-amber-300 border border-amber-400/70 dark:border-amber-400/45 uppercase font-bold tracking-wider shadow-xs">
+                    <span class="material-symbols-outlined text-[14px] text-amber-600 dark:text-amber-300">workspace_premium</span>
+                    <span>Pro Member · Early Access</span>
+                </span>
+                {% endif %}
+            </div>
+            <p class="font-body-sm text-[12px] text-on-surface-variant mt-1">
                 Configure your resume intelligence, contact parameters, and automated cover letters.
             </p>
         </div>
@@ -101,6 +104,11 @@
                     <span class="font-data-mono text-[10px] text-on-surface-variant uppercase tracking-widest block">01 / Contact Telemetry (Editable)</span>
                     <div class="flex flex-wrap items-center gap-2 font-data-mono text-[10px] text-on-surface-variant">
                         <span class="px-2 py-0.5 rounded bg-surface-container-high border border-outline-variant/60 text-on-surface">@{{ current_user.username }}</span>
+                        {% if current_user.is_pro %}
+                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-400/15 border border-amber-400/60 dark:border-amber-400/40 text-amber-900 dark:text-amber-300 font-bold uppercase tracking-wider">
+                            <span class="material-symbols-outlined text-[12px]">verified</span> PRO
+                        </span>
+                        {% endif %}
                         {% if signed_in_email %}
                         <span class="px-2 py-0.5 rounded bg-primary/10 border border-primary/25 text-primary">Signed in: {{ signed_in_email }}</span>
                         {% endif %}
