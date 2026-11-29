@@ -593,11 +593,25 @@
                     const newMain = doc.getElementById('main-content');
                     const allNewScripts = doc.querySelectorAll('script');
 
+                    // If navbar presence differs (e.g. navigating from /login to /terms or /privacy), do a full load
+                    const hadNav = Boolean(document.querySelector('nav[aria-label="Main menu"]'));
+                    const hasNewNav = Boolean(doc.querySelector('nav[aria-label="Main menu"]'));
+                    if (hadNav !== hasNewNav) {
+                        window.location.href = url;
+                        return;
+                    }
+
                     if (newMain && mainEl) {
                         // Update browser URL BEFORE running page scripts & Alpine init so URLSearchParams sees the new query string
                         if (pushState) {
                             window.history.pushState({}, '', url);
                         }
+                        // Sync body & main classes so page-specific locks like lg:h-screen / lg:overflow-hidden never bleed across routes
+                        if (doc.body && doc.body.className) {
+                            document.body.className = doc.body.className;
+                        }
+                        document.body.style.overflow = '';
+                        mainEl.className = newMain.className;
                         mainEl.innerHTML = newMain.innerHTML;
 
                         // Execute all scripts from the fetched page
