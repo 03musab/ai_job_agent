@@ -283,7 +283,103 @@ def _dispatch_lead_automations(email: str, target_role: str, report: Dict[str, A
     })
 
 
+def _ai_score_resume(resume_text: str, target_role: str) -> Optional[Dict[str, Any]]:
+    """Use the fastest, cheapest LLM (Gemini 2.5 Flash-Lite, or Groq Llama-3.1-8B if set) to score ANY target role."""
+    if growth_app.testing:
+        return None
+
+    snippet = (resume_text or "").strip()[:4500]
+    role = (target_role or "Software Engineer").strip()[:120]
+    prompt = (
+        f"You are a strict ATS resume evaluator for 2025/2026 graduates.\n"
+        f"Target Role: {role}\n\n"
+        f"Evaluate the resume below specifically for the target role '{role}'.\n"
+        f"Return ONLY valid JSON with exact keys:\n"
+        f'{{"score": <int 20-96>, "matched_skills": [<up to 10 concrete skills/tools present in resume relevant to {role}>], '
+        f'"missing_skills": [<up to 6 high-impact keywords/tools missing for {role}>], '
+        f'"fixes": [<3 concise, specific, actionable fixes under 140 chars each>]}}\n\n'
+        f"Resume:\n{snippet}"
+    )
+
+    def _parse_json_report(raw_text: str) -> Optional[Dict[str, Any]]:
+        txt = (raw_text or "").strip()
+        if txt.startswith("```"):
+            txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt, flags=re.IGNORECASE).strip()
+        data = json.loads(txt)
+        score = max(18, min(98, int(round(float(data.get("score", 60))))))
+        matched = [str(s).strip() for s in (data.get("matched_skills") or []) if str(s).strip()][:10]
+        missing = [str(s).strip() for s in (data.get("missing_skills") or []) if str(s).strip()][:6]
+        fixes = [str(f).strip() for f in (data.get("fixes") or []) if str(f).strip()][:4]
+        if not fixes:
+            return None
+        return {
+            "score": score,
+            "word_count": len(re.findall(r"\b\w+\b", resume_text or "")),
+            "matched_skills": matched,
+            "missing_skills": missing,
+            "fixes": fixes,
+            "ai_powered": True,
+        }
+
+    # 1. Optional Groq Llama-3.1-8B-Instant (ultra-fast ~200ms)
+    groq_key = (os.environ.get("GROQ_API_KEY") or "").strip()
+    if groq_key:
+        try:
+            body = json.dumps({
+                "model": os.environ.get("GROWTH_GROQ_MODEL", "llama-3.1-8b-instant"),
+                "temperature": 0.1,
+                "max_tokens": 420,
+                "response_format": {"type": "json_object"},
+                "messages": [{"role": "user", "content": prompt}],
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                "https://api.groq.com/openai/v1/chat/completions",
+                data=body,
+                headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                parsed = json.loads(resp.read().decode("utf-8"))
+                content = parsed["choices"][0]["message"]["content"]
+                out = _parse_json_report(content)
+                if out:
+                    return out
+        except Exception:
+            pass
+
+    # 2. Gemini Flash-Lite (fastest, cheapest Google model; auto-fallback to 3.1-flash-lite / flash-latest)
+    gemini_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if gemini_key:
+        preferred = (os.environ.get("GROWTH_GEMINI_MODEL") or "gemini-flash-lite-latest").strip()
+        for model in (preferred, "gemini-3.1-flash-lite", "gemini-flash-latest"):
+            try:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={gemini_key}"
+                body = json.dumps({
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {
+                        "temperature": 0.1,
+                        "maxOutputTokens": 450,
+                        "responseMimeType": "application/json",
+                    },
+                }).encode("utf-8")
+                req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+                with urllib.request.urlopen(req, timeout=7) as resp:
+                    parsed = json.loads(resp.read().decode("utf-8"))
+                    content = parsed["candidates"][0]["content"]["parts"][0]["text"]
+                    out = _parse_json_report(content)
+                    if out:
+                        return out
+            except Exception:
+                continue
+
+    return None
+
+
 def score_resume_ats(resume_text: str, target_role: str) -> Dict[str, Any]:
+    ai_result = _ai_score_resume(resume_text, target_role)
+    if ai_result:
+        return ai_result
+
     text = (resume_text or "").strip()
     low = text.lower()
     role_low = (target_role or "").strip().lower()

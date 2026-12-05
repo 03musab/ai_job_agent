@@ -187,12 +187,13 @@
       },
     });
 
-    const ROLES = [
+    const QUICK_ROLES = [
       'React Developer',
       'Full Stack Engineer',
-      'Python Backend Developer',
+      'Python Backend',
       'Data Analyst',
-      'Software Engineer',
+      'Product Manager',
+      'UI/UX Designer',
       'Finance Analyst',
     ];
 
@@ -284,8 +285,7 @@ React, JavaScript, TypeScript, HTML, CSS, Node.js, SQL, Git, REST APIs`;
     ];
 
     function App() {
-      const [targetRole, setTargetRole] = useState(ROLES[0]);
-      const [roleOpen, setRoleOpen] = useState(false);
+      const [targetRole, setTargetRole] = useState('React Developer');
       const [email, setEmail] = useState('');
       const [inputMode, setInputMode] = useState('upload');
       const [file, setFile] = useState(null);
@@ -297,17 +297,6 @@ React, JavaScript, TypeScript, HTML, CSS, Node.js, SQL, Git, REST APIs`;
       const [toast, setToast] = useState('');
 
       const fileInputRef = useRef(null);
-      const roleBoxRef = useRef(null);
-
-      useEffect(() => {
-        const handleOutside = (e) => {
-          if (roleBoxRef.current && !roleBoxRef.current.contains(e.target)) {
-            setRoleOpen(false);
-          }
-        };
-        document.addEventListener('mousedown', handleOutside);
-        return () => document.removeEventListener('mousedown', handleOutside);
-      }, []);
 
       useEffect(() => {
         if (window.gsap) {
@@ -350,6 +339,12 @@ React, JavaScript, TypeScript, HTML, CSS, Node.js, SQL, Git, REST APIs`;
           return;
         }
 
+        const cleanRole = targetRole.trim();
+        if (!cleanRole) {
+          setError('Please enter your target role (any job title works).');
+          return;
+        }
+
         if (inputMode === 'upload' && !file && !resumeText.trim()) {
           setError('Upload a PDF/DOCX resume or switch to Paste Text.');
           return;
@@ -367,7 +362,7 @@ React, JavaScript, TypeScript, HTML, CSS, Node.js, SQL, Git, REST APIs`;
           } else {
             fd.append('resume_text', resumeText.trim());
           }
-          fd.append('target_role', targetRole);
+          fd.append('target_role', cleanRole);
           fd.append('email', cleanEmail);
 
           const resp = await fetch('/api/resume-check', { method: 'POST', body: fd });
@@ -526,81 +521,50 @@ React, JavaScript, TypeScript, HTML, CSS, Node.js, SQL, Git, REST APIs`;
                       />
                     </Box>
 
-                    {/* STEP 2: Target Role (Anchored in-flow so it always scrolls with the page) */}
-                    <Box ref={roleBoxRef} sx={{ position: 'relative' }}>
-                      <Typography className="mono" sx={{ fontSize: '0.72rem', fontWeight: 600, color: '#4a4843', letterSpacing: '0.05em', mb: 0.8 }}>
-                        STEP 2 · TARGET ROLE
-                      </Typography>
-                      <Box
-                        role="button"
-                        tabIndex={0}
-                        aria-expanded={roleOpen}
-                        onClick={() => setRoleOpen((o) => !o)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setRoleOpen((o) => !o); }
-                          if (e.key === 'Escape') setRoleOpen(false);
-                        }}
-                        sx={{
-                          cursor: 'pointer',
-                          px: 1.6,
-                          py: 1.05,
-                          border: '1px solid #111111',
-                          bgcolor: '#ffffff',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          fontSize: '0.92rem',
-                          color: '#111111',
-                          '&:hover': { borderColor: '#0b4635' },
-                        }}
-                      >
-                        <span>{targetRole}</span>
-                        <span className="mono" style={{ fontSize: '0.72rem', color: '#4a4843' }}>
-                          {roleOpen ? '▲' : '▼'}
-                        </span>
+                    {/* STEP 2: Free-Text Target Role (Any role works + 1-click suggestions) */}
+                    <Box>
+                      <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 0.8 }} flexWrap="wrap" gap={0.5}>
+                        <Typography className="mono" sx={{ fontSize: '0.72rem', fontWeight: 600, color: '#4a4843', letterSpacing: '0.05em' }}>
+                          STEP 2 · TARGET ROLE (ANY ROLE)
+                        </Typography>
+                        <Typography className="mono" sx={{ fontSize: '0.66rem', color: '#0b4635' }}>
+                          AI-ADAPTED RUBRIC
+                        </Typography>
+                      </Stack>
+                      <TextField
+                        fullWidth
+                        required
+                        size="small"
+                        placeholder="Type any role — e.g. React Developer, DevOps Intern, UI/UX Designer, CA..."
+                        value={targetRole}
+                        onChange={(e) => setTargetRole(e.target.value)}
+                      />
+                      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.65, mt: 1 }}>
+                        {QUICK_ROLES.map((r) => {
+                          const active = targetRole.trim().toLowerCase() === r.toLowerCase();
+                          return (
+                            <Box
+                              key={r}
+                              onClick={() => setTargetRole(r)}
+                              className="mono"
+                              sx={{
+                                cursor: 'pointer',
+                                px: 1,
+                                py: 0.35,
+                                fontSize: '0.66rem',
+                                fontWeight: 600,
+                                border: '1px solid',
+                                borderColor: active ? '#0b4635' : '#cfc9bc',
+                                bgcolor: active ? '#e5f0eb' : '#faf8f3',
+                                color: active ? '#0b4635' : '#4a4843',
+                                '&:hover': { borderColor: '#111111', color: '#111111' },
+                              }}
+                            >
+                              {r}
+                            </Box>
+                          );
+                        })}
                       </Box>
-
-                      {roleOpen && (
-                        <Box
-                          sx={{
-                            position: 'absolute',
-                            top: '100%',
-                            left: 0,
-                            right: 0,
-                            mt: '2px',
-                            zIndex: 50,
-                            bgcolor: '#ffffff',
-                            border: '1px solid #111111',
-                            boxShadow: '4px 4px 0 #111111',
-                            maxHeight: 240,
-                            overflowY: 'auto',
-                          }}
-                        >
-                          {ROLES.map((r) => {
-                            const selected = r === targetRole;
-                            return (
-                              <Box
-                                key={r}
-                                onClick={() => { setTargetRole(r); setRoleOpen(false); }}
-                                sx={{
-                                  cursor: 'pointer',
-                                  px: 1.6,
-                                  py: 1.05,
-                                  fontSize: '0.9rem',
-                                  borderBottom: '1px solid #ece8df',
-                                  '&:last-of-type': { borderBottom: 'none' },
-                                  bgcolor: selected ? '#e5f0eb' : '#ffffff',
-                                  color: selected ? '#0b4635' : '#111111',
-                                  fontWeight: selected ? 600 : 400,
-                                  '&:hover': { bgcolor: selected ? '#d7e8df' : '#faf8f3' },
-                                }}
-                              >
-                                {r}
-                              </Box>
-                            );
-                          })}
-                        </Box>
-                      )}
                     </Box>
 
                     {/* STEP 3: Resume Upload or Paste */}
