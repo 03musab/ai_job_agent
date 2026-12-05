@@ -438,6 +438,42 @@ def score_resume_ats(resume_text: str, target_role: str) -> Dict[str, Any]:
     }
 
 
+@growth_app.after_request
+def _add_seo_headers(resp: Response) -> Response:
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    if request.path.startswith(("/social/", "/logo.png")):
+        resp.headers["Cache-Control"] = "public, max-age=86400"
+    return resp
+
+
+@growth_app.route("/robots.txt", methods=["GET"])
+def robots_txt():
+    body = (
+        "User-agent: *\n"
+        "Allow: /\n"
+        "Disallow: /api/\n"
+        "Sitemap: https://ats.jobsnap.me/sitemap.xml\n"
+    )
+    return Response(body, mimetype="text/plain")
+
+
+@growth_app.route("/sitemap.xml", methods=["GET"])
+def sitemap_xml():
+    today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://ats.jobsnap.me/</loc>
+    <lastmod>{today}</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>1.0</priority>
+  </url>
+</urlset>
+"""
+    return Response(xml, mimetype="application/xml")
+
+
 @growth_app.route("/", methods=["GET"])
 def home():
     return send_from_directory(str(BASE_DIR), "index.html")
