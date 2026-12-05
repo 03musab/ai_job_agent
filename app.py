@@ -1484,6 +1484,12 @@ class JobDatabase:
             conn.commit()
         if 'is_pro' not in user_columns:
             cursor.execute("ALTER TABLE users ADD COLUMN is_pro BOOLEAN NOT NULL DEFAULT FALSE")
+        if 'referral_code' not in user_columns:
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN referral_code TEXT")
+                conn.commit()
+            except Exception:
+                pass
             conn.commit()
         if 'account_status' not in user_columns:
             cursor.execute("ALTER TABLE users ADD COLUMN account_status TEXT NOT NULL DEFAULT 'active'")
@@ -1953,6 +1959,18 @@ class JobDatabase:
             )
         ''')
         self._seed_early_access_pro_emails(cursor)
+
+        # --- In-App Referral Tracking (Invite 2 classmates -> Unlock Pro) ---
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS user_referrals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                referrer_user_id INTEGER NOT NULL,
+                referred_user_id INTEGER UNIQUE NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(referrer_user_id) REFERENCES users(id),
+                FOREIGN KEY(referred_user_id) REFERENCES users(id)
+            )
+        ''')
 
         # --- Beta Bug Reports Table (Snapy Quick Bug Reporter) ---
         cursor.execute('''
@@ -2539,6 +2557,76 @@ class JobDatabase:
         finally:
             conn.close()
 
+    def get_or_create_referral_code(self, user_id: int) -> str:
+        """Return a stable unique referral code for user_id, generating one lazily if needed."""
+        conn = connect_database(self.db_path, timeout=10)
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT referral_code FROM users WHERE id = ?", (user_id,))
+            row = cursor.fetchone()
+            if row and row[0]:
+                return str(row[0]).strip()
+            for _ in range(5):
+                candidate = f"JS{secrets.token_hex(3).upper()}"
+                cursor.execute("SELECT 1 FROM users WHERE referral_code = ? LIMIT 1", (candidate,))
+                if cursor.fetchone() is None:
+                    cursor.execute("UPDATE users SET referral_code = ? WHERE id = ?", (candidate, user_id))
+                    conn.commit()
+                    return candidate
+            return f"JS{int(user_id):04d}"
+        finally:
+            conn.close()
+
+    def get_referral_stats(self, user_id: int, goal: int = 2) -> Dict[str, Any]:
+        """Return referral code, count, goal, and Pro-unlock status for user_id."""
+        code = self.get_or_create_referral_code(user_id)
+        conn = connect_database(self.db_path, timeout=10)
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM user_referrals WHERE referrer_user_id = ?", (user_id,))
+            count = int((cursor.fetchone() or [0])[0] or 0)
+            return {
+                'code': code,
+                'count': count,
+                'goal': goal,
+                'remaining': max(0, goal - count),
+                'unlocked_pro': count >= goal,
+            }
+        finally:
+            conn.close()
+
+    def record_referral(self, referral_code: str, referred_user_id: int, pro_goal: int = 2) -> bool:
+        """Credit a referral signup and auto-unlock Pro for the referrer once pro_goal is reached."""
+        clean_code = (referral_code or '').strip().upper()
+        if not clean_code or not referred_user_id:
+            return False
+        conn = connect_database(self.db_path, timeout=10)
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT id FROM users WHERE UPPER(COALESCE(referral_code, '')) = ? LIMIT 1", (clean_code,))
+            row = cursor.fetchone()
+            if not row:
+                return False
+            referrer_id = int(row[0])
+            if referrer_id == int(referred_user_id):
+                return False
+            now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            cursor.execute(
+                "INSERT OR IGNORE INTO user_referrals (referrer_user_id, referred_user_id, created_at) VALUES (?, ?, ?)",
+                (referrer_id, int(referred_user_id), now_iso),
+            )
+            cursor.execute("SELECT COUNT(*) FROM user_referrals WHERE referrer_user_id = ?", (referrer_id,))
+            total_refs = int((cursor.fetchone() or [0])[0] or 0)
+            if total_refs >= pro_goal:
+                cursor.execute("UPDATE users SET is_pro = TRUE WHERE id = ?", (referrer_id,))
+            conn.commit()
+            return True
+        except Exception as err:
+            logger.debug(f"Could not record referral {clean_code}: {err}")
+            return False
+        finally:
+            conn.close()
+
     def add_user(self, username: str, password_hash: str, role: str = 'seeker',
                  email: Optional[str] = None, is_pro: bool = False,
                  account_status: str = 'active',
@@ -2571,6 +2659,13 @@ class JobDatabase:
                     self.seed_welcome_notifications(new_user_id, role=role)
                 except Exception as notif_err:
                     logger.debug(f"Skipped seeding welcome notifications for user {new_user_id}: {notif_err}")
+                try:
+                    if has_request_context():
+                        ref_code = (session.pop('referred_by_code', None) or '').strip()
+                        if ref_code:
+                            self.record_referral(ref_code, new_user_id)
+                except Exception as ref_err:
+                    logger.debug(f"Skipped referral attribution for user {new_user_id}: {ref_err}")
             return new_user_id
         except _DB_INTEGRITY_ERRORS:
             try:
@@ -8907,6 +9002,16 @@ def privacy():
 def terms():
     return render_template('terms.html', now=datetime.datetime.now())
 
+
+@app.route('/r/<referral_code>')
+def referral_redirect(referral_code):
+    """Capture a classmate/peer referral code in session and route to free signup."""
+    clean = re.sub(r'[^A-Za-z0-9]', '', str(referral_code or '')).upper()[:16]
+    if clean:
+        session['referred_by_code'] = clean
+        flash("You've been invited to AI JobSnap! Create your free account to get started.", 'success')
+    return redirect(url_for('login') + '#register')
+
 @app.route('/robots.txt')
 def robots_txt():
     content = "User-agent: *\nAllow: /\nDisallow: /dashboard\nDisallow: /profile\nDisallow: /admin\nSitemap: " + request.url_root.rstrip('/') + "/sitemap.xml\n"
@@ -11582,6 +11687,8 @@ def profile():
 
     # Check if the profile path is set and valid
     profile_path_is_set = bool(user_details and user_details.get('browser_profile_path'))
+    referral_stats = db.get_referral_stats(current_user.id, goal=2)
+    referral_link = f"{_get_public_base_url()}/r/{referral_stats['code']}"
     return render_template('profile.html', 
                            user_details=user_details, 
                            custom_answers=custom_answers,
@@ -11589,7 +11696,9 @@ def profile():
                            signed_in_email=signed_in_email,
                            effective_profile_picture_url=effective_profile_picture_url,
                            is_google_profile_picture=is_google_profile_picture,
-                           google_avatar_url=google_avatar_url)
+                           google_avatar_url=google_avatar_url,
+                           referral_stats=referral_stats,
+                           referral_link=referral_link)
 
 @app.route('/api/generate-cover-letter', methods=['POST'])
 @login_required

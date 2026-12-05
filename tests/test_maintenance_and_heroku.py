@@ -355,6 +355,79 @@ def test_assisted_apply_cooldown_persists_across_different_job_posts(tmp_path, m
     assert status_expired["cooldown_remaining"] == 0
 
 
+def test_growth_lead_magnet_referral_pro_unlock_and_fresher_roundup(tmp_path, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from werkzeug.security import generate_password_hash
+    import app as app_module
+
+    # 1. Standalone marketing/growth_site micro-app (separate from main app.py)
+    growth_path = Path(app_module.__file__).resolve().parent / "marketing" / "growth_site" / "server.py"
+    spec = importlib.util.spec_from_file_location("growth_site_server", str(growth_path))
+    growth_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(growth_mod)
+    monkeypatch.setattr(growth_mod, "LEADS_DB", tmp_path / "standalone_leads.db")
+    growth_mod.init_leads_db()
+
+    growth_client = growth_mod.growth_app.test_client()
+    page_resp = growth_client.get("/")
+    assert page_resp.status_code == 200
+    assert b"Beat the ATS" in page_resp.data
+    assert growth_client.get("/logo.png").status_code == 200
+
+    ats_resp = growth_client.post(
+        "/api/resume-check",
+        data={
+            "email": "freshgrad2026@college.edu",
+            "full_name": "Aarav",
+            "target_role": "React Developer",
+            "resume_text": (
+                "Aarav Patel | freshgrad2026@college.edu | +91 9876543210 | github.com/aarav\n"
+                "B.Tech Computer Science 2026. Skills: React, JavaScript, TypeScript, HTML, CSS, Tailwind, Git.\n"
+                "Projects: Built a React dashboard used by 150+ students, improving load speed by 40%."
+            ),
+        },
+    )
+    assert ats_resp.status_code == 200
+    ats_data = ats_resp.get_json()
+    assert ats_data["success"] is True
+    assert ats_data["report"]["score"] >= 65
+
+    monkeypatch.setenv("GROWTH_ADMIN_KEY", "secret-growth-key")
+    leads_resp = growth_client.get("/api/leads", headers={"X-Admin-Key": "secret-growth-key"})
+    assert leads_resp.status_code == 200
+    assert any(l["email"] == "freshgrad2026@college.edu" for l in leads_resp.get_json()["leads"])
+
+    # 2. In-app Referral loop: 2 referred signups auto-unlock Pro for referrer
+    db_file = str(tmp_path / "growth_test.db")
+    orig_db_cls = app_module.JobDatabase
+    db_inst = orig_db_cls(db_path=db_file)
+    monkeypatch.setattr(app_module, "JobDatabase", lambda *a, **kw: orig_db_cls(db_path=db_file))
+    client = app_module.app.test_client()
+
+    referrer_id = db_inst.add_user(
+        "ref_owner",
+        generate_password_hash("Password123!"),
+        role="seeker",
+        email="ref_owner@example.com",
+        is_pro=False,
+    )
+    code = db_inst.get_or_create_referral_code(referrer_id)
+    assert code.startswith("JS")
+
+    r_redirect = client.get(f"/r/{code}")
+    assert r_redirect.status_code == 302
+
+    f1 = db_inst.add_user("friend_one", generate_password_hash("Password123!"), role="seeker", email="f1@example.com")
+    f2 = db_inst.add_user("friend_two", generate_password_hash("Password123!"), role="seeker", email="f2@example.com")
+    assert db_inst.record_referral(code, f1) is True
+    assert db_inst.get_referral_stats(referrer_id)["unlocked_pro"] is False
+    assert db_inst.record_referral(code, f2) is True
+    stats = db_inst.get_referral_stats(referrer_id)
+    assert stats["count"] == 2
+    assert stats["unlocked_pro"] is True
+
+
 def test_register_validates_password_rules_and_preserves_email():
     import app as app_module
 
