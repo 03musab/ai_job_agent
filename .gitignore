@@ -71,7 +71,21 @@ AGENTS.md
 *.bak
 
 # Marketing, Video Production, Design & Local Media (non-app)
-marketing/
+# Keep secrets/tokens/videos/leads.db strictly ignored; track only standalone growth_site + public social posters
+marketing/*
+!marketing/growth_site/
+marketing/growth_site/*
+!marketing/growth_site/Procfile
+!marketing/growth_site/server.py
+!marketing/growth_site/index.html
+!marketing/instagram/
+marketing/instagram/*
+!marketing/instagram/posts/
+marketing/instagram/posts/*
+!marketing/instagram/posts/01_match_fill_land_hero.png
+!marketing/instagram/posts/02_how_it_works_3_steps.png
+!marketing/instagram/posts/03_hire_faster_get_hired_smarter.png
+!marketing/instagram/posts/04_career_tip_85_match.png
 design/
 n8n/
 send_launch_emails.py

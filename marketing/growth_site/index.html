@@ -1,0 +1,988 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+  <title>AI JobSnap · Free ATS Resume Check</title>
+  <meta name="description" content="Beat the ATS before you hit Apply. Free instant ATS resume score, missing keywords, and weekly verified fresher jobs from AI JobSnap." />
+
+  <!-- Editorial Display Heading (Playfair Display) + Clean Swiss Body (IBM Plex Sans) + Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Playfair+Display:ital,wght@0,600;0,700;1,600&display=swap" rel="stylesheet" />
+
+  <!-- React 18 + Emotion + Material UI v5 (Sharp 0px Theme) + Babel + GSAP 3 -->
+  <script crossorigin src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/@emotion/react@11.11.4/dist/emotion-react.umd.min.js"></script>
+  <script crossorigin src="https://unpkg.com/@emotion/styled@11.11.5/dist/emotion-styled.umd.min.js"></script>
+  <script crossorigin src="https://unpkg.com/@mui/material@5.15.20/umd/material-ui.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/@babel/standalone@7.24.7/babel.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
+
+  <style>
+    :root {
+      --paper: #f3f0e8;
+      --surface: #ffffff;
+      --ink: #111111;
+      --ink-soft: #4a4843;
+      --ink-muted: #706c64;
+      --rule: #111111;
+      --rule-light: #d5cfc2;
+      --forest: #0b4635;
+      --forest-tint: #e5f0eb;
+      --rust: #9f1d1d;
+      --rust-tint: #f9e8e8;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      border-radius: 0 !important;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background-color: var(--paper);
+      color: var(--ink);
+      font-family: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    .display-heading {
+      font-family: 'Playfair Display', Georgia, serif;
+      letter-spacing: -0.02em;
+    }
+    .mono {
+      font-family: 'IBM Plex Mono', monospace;
+    }
+
+    .sharp-box {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+    }
+
+    .social-card {
+      display: block;
+      text-decoration: none;
+      color: inherit;
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      box-shadow: 4px 4px 0 #111111;
+      transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+    }
+    .social-card:hover {
+      transform: translate(-2px, -2px);
+      box-shadow: 6px 6px 0 #0b4635;
+      border-color: #0b4635;
+    }
+
+    /* Architectural beveled / chamfered frame for poster media — sharp, editorial, zero rounded slop */
+    .poster-bevel {
+      position: relative;
+      background: #0b0f0d;
+      padding: 8px;
+      border-bottom: 1px solid var(--rule);
+    }
+    .poster-bevel img {
+      width: 100%;
+      height: auto;
+      display: block;
+      clip-path: polygon(0 0, calc(100% - 16px) 0, 100% 16px, 100% 100%, 0 100%);
+    }
+
+    /* Angled editorial dispatch card for Threads posts */
+    .thread-card {
+      display: block;
+      text-decoration: none;
+      color: inherit;
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-left: 4px solid #0b4635;
+      padding: 16px;
+      clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%);
+      transition: background-color 0.14s ease, transform 0.14s ease;
+    }
+    .thread-card:hover {
+      background: #faf8f3;
+      transform: translateX(3px);
+    }
+
+    .dropzone-simple {
+      border: 1px dashed var(--rule);
+      background: #faf8f3;
+      transition: background-color 0.14s ease, border-color 0.14s ease;
+    }
+    .dropzone-simple:hover, .dropzone-simple.drag-active {
+      background: var(--forest-tint);
+      border-color: var(--forest);
+    }
+
+    @media print {
+      header, aside, .no-print { display: none !important; }
+      body { background: #ffffff !important; }
+    }
+  </style>
+</head>
+<body>
+  <div id="root">
+    <noscript>Beat the ATS before you hit Apply — Free ATS Resume Check by AI JobSnap.</noscript>
+  </div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+    const {
+      ThemeProvider, createTheme, CssBaseline,
+      Box, Stack, Typography, Button, TextField, MenuItem,
+      Alert, LinearProgress, Snackbar,
+      Accordion, AccordionSummary, AccordionDetails
+    } = MaterialUI;
+
+    const cleanTheme = createTheme({
+      palette: {
+        mode: 'light',
+        primary: { main: '#111111', contrastText: '#ffffff' },
+        secondary: { main: '#0b4635' },
+        background: { default: '#f3f0e8', paper: '#ffffff' },
+        text: { primary: '#111111', secondary: '#4a4843' },
+        divider: '#d5cfc2',
+      },
+      shape: { borderRadius: 0 },
+      typography: {
+        fontFamily: "'IBM Plex Sans', sans-serif",
+        button: {
+          fontFamily: "'IBM Plex Mono', monospace",
+          textTransform: 'uppercase',
+          fontWeight: 600,
+          letterSpacing: '0.06em',
+          fontSize: '0.78rem',
+        },
+      },
+      components: {
+        MuiButton: {
+          styleOverrides: {
+            root: { borderRadius: 0, boxShadow: 'none', '&:hover': { boxShadow: 'none' } },
+          },
+        },
+        MuiOutlinedInput: {
+          styleOverrides: {
+            root: {
+              borderRadius: 0,
+              backgroundColor: '#ffffff',
+              fontSize: '0.92rem',
+              '& fieldset': { borderColor: '#111111' },
+              '&:hover fieldset': { borderColor: '#0b4635' },
+              '&.Mui-focused fieldset': { borderColor: '#0b4635', borderWidth: '1.5px' },
+            },
+          },
+        },
+        MuiPaper: {
+          styleOverrides: { root: { borderRadius: 0, boxShadow: 'none' } },
+        },
+        MuiAccordion: {
+          styleOverrides: { root: { borderRadius: 0, boxShadow: 'none' } },
+        },
+      },
+    });
+
+    const ROLES = [
+      'React Developer',
+      'Full Stack Engineer',
+      'Python Backend Developer',
+      'Data Analyst',
+      'Software Engineer',
+      'Finance Analyst',
+    ];
+
+    const SAMPLE_RESUME = `Rohan Kulkarni
+Bengaluru, India | rohan.kulkarni@email.com | github.com/rohank-dev | linkedin.com/in/rohank
+
+EDUCATION
+B.Tech Computer Science (2025) — CGPA: 8.6/10
+
+PROJECTS
+JobTracker Web App — React, TypeScript, REST APIs, Node.js
+- Built a responsive application dashboard used by 1,800+ weekly active students.
+- Reduced page load time by 34% through lazy loading and API caching.
+- Integrated Google OAuth login and automated weekly deadline alerts.
+
+SKILLS
+React, JavaScript, TypeScript, HTML, CSS, Node.js, SQL, Git, REST APIs`;
+
+    // Real AI JobSnap Instagram feed posts from marketing/instagram/posts/
+    const INSTAGRAM_POSTS = [
+      {
+        img: '/social/03_hire_faster_get_hired_smarter.png',
+        tag: 'INSTAGRAM · @AIJOBSNAP',
+        title: 'Hire faster. Get hired smarter.',
+        caption: 'Built for ambitious seekers & fast-moving recruiters. Match. Fill. Land.',
+        url: 'https://www.instagram.com/aijobsnap/',
+      },
+      {
+        img: '/social/04_career_tip_85_match.png',
+        tag: 'CAREER TIP · @AIJOBSNAP',
+        title: 'Push past 85% ATS match',
+        caption: 'Score live roles to your exact skills & close the gaps holding back callbacks.',
+        url: 'https://www.instagram.com/aijobsnap/',
+      },
+      {
+        img: '/social/02_how_it_works_3_steps.png',
+        tag: 'HOW IT WORKS · 3 STEPS',
+        title: 'Upload once. Match daily.',
+        caption: '01 Match · 02 Fill skill gaps & outreach · 03 Land interviews calmly.',
+        url: 'https://www.instagram.com/aijobsnap/',
+      },
+    ];
+
+    // Real published Threads & YouTube dispatches from marketing/n8n/schedule_week1.json
+    const THREADS_DISPATCHES = [
+      {
+        platform: 'THREADS · @MUSAB_THEDEV',
+        date: 'DEC 2026',
+        body: "Job hunting shouldn't feel like a noisy spreadsheet. So I built Snapy inside @aijobsnap — upload your resume once, get AI-scored role matches, spot skill gaps, draft recruiter outreach, and track interviews calmly.",
+        footer: 'Follow @musab_thedev on Threads ↗',
+        url: 'https://www.threads.net/@musab_thedev',
+      },
+      {
+        platform: 'THREADS · @MUSAB_THEDEV',
+        date: 'DEC 2026',
+        body: "Sending 100 cold applications doesn't work anymore. AI JobSnap finds verified hiring managers & founders and drafts tailored outreach in one click — zero guesswork.",
+        footer: 'Read more from @musab_thedev ↗',
+        url: 'https://www.threads.net/@musab_thedev',
+      },
+    ];
+
+    const YOUTUBE_CLIPS = [
+      {
+        img: '/social/01_match_fill_land_hero.png',
+        label: 'YOUTUBE · LAUNCH FILM',
+        title: 'Meet Snapy — Your Calm AI Career Copilot',
+        url: 'https://youtu.be/nmiOD2pacP4',
+      },
+      {
+        label: 'YOUTUBE SHORTS · 45 SEC',
+        title: 'Watch me find 5 real recruiters in 45 seconds',
+        url: 'https://youtu.be/eX-3MzU2adE',
+      },
+    ];
+
+    const FAQ_ITEMS = [
+      {
+        q: 'How does AI JobSnap score my resume?',
+        a: 'We check your resume against real 2025–2026 fresher job descriptions — measuring exact skill keywords, quantified project impact, and ATS parse readability.',
+      },
+      {
+        q: 'Why do you ask for my email?',
+        a: 'So we can send you your ATS fix summary along with our weekly list of verified 2025 & 2026 fresher openings on AI JobSnap. No spam, unsubscribe anytime.',
+      },
+      {
+        q: 'Is this completely free?',
+        a: 'Yes. You can check your resume for free without creating an account.',
+      },
+    ];
+
+    function App() {
+      const [targetRole, setTargetRole] = useState(ROLES[0]);
+      const [roleOpen, setRoleOpen] = useState(false);
+      const [email, setEmail] = useState('');
+      const [inputMode, setInputMode] = useState('upload');
+      const [file, setFile] = useState(null);
+      const [dragActive, setDragActive] = useState(false);
+      const [resumeText, setResumeText] = useState('');
+      const [loading, setLoading] = useState(false);
+      const [error, setError] = useState('');
+      const [result, setResult] = useState(null);
+      const [toast, setToast] = useState('');
+
+      const fileInputRef = useRef(null);
+      const roleBoxRef = useRef(null);
+
+      useEffect(() => {
+        const handleOutside = (e) => {
+          if (roleBoxRef.current && !roleBoxRef.current.contains(e.target)) {
+            setRoleOpen(false);
+          }
+        };
+        document.addEventListener('mousedown', handleOutside);
+        return () => document.removeEventListener('mousedown', handleOutside);
+      }, []);
+
+      useEffect(() => {
+        if (window.gsap) {
+          gsap.from('.fade-in-el', {
+            y: 12,
+            opacity: 0,
+            duration: 0.45,
+            stagger: 0.05,
+            ease: 'power2.out',
+            clearProps: 'transform',
+          });
+        }
+      }, []);
+
+      const handleFilePick = (picked) => {
+        if (!picked) return;
+        if (!/\.(pdf|docx|txt)$/i.test(picked.name)) {
+          setError('Please upload a PDF, DOCX, or TXT file.');
+          return;
+        }
+        setFile(picked);
+        setError('');
+      };
+
+      const handleLoadSample = () => {
+        setInputMode('paste');
+        setFile(null);
+        setResumeText(SAMPLE_RESUME);
+        setError('');
+        setToast('Sample resume loaded. Enter your email and click Get My Free ATS Score.');
+      };
+
+      const handleSubmit = async (e) => {
+        e.preventDefault();
+        setError('');
+
+        const cleanEmail = email.trim();
+        if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+          setError('Please enter a valid email address to unlock your ATS report.');
+          return;
+        }
+
+        if (inputMode === 'upload' && !file && !resumeText.trim()) {
+          setError('Upload a PDF/DOCX resume or switch to Paste Text.');
+          return;
+        }
+        if (inputMode === 'paste' && resumeText.trim().length < 40) {
+          setError('Please paste your resume text (at least a few lines).');
+          return;
+        }
+
+        setLoading(true);
+        try {
+          const fd = new FormData();
+          if (inputMode === 'upload' && file) {
+            fd.append('resume_file', file);
+          } else {
+            fd.append('resume_text', resumeText.trim());
+          }
+          fd.append('target_role', targetRole);
+          fd.append('email', cleanEmail);
+
+          const resp = await fetch('/api/resume-check', { method: 'POST', body: fd });
+          const data = await resp.json();
+          if (!resp.ok || data.success === false || data.error) {
+            throw new Error(data.error || 'Could not analyze resume. Please try again.');
+          }
+          setResult(data);
+        } catch (err) {
+          setError(err.message || 'Something went wrong. Please try again.');
+        } finally {
+          setLoading(false);
+        }
+      };
+
+      const report = result?.report || result || {};
+      const score = result ? Number(report.score ?? report.ats_score ?? 0) : 0;
+      const matchedSkills = report.matched_skills || [];
+      const missingSkills = report.missing_skills || [];
+      const topFixes = report.fixes || report.top_fixes || [];
+
+      return (
+        <ThemeProvider theme={cleanTheme}>
+          <CssBaseline />
+
+          {/* Simple Top Header */}
+          <Box component="header" sx={{ bgcolor: '#f3f0e8', borderBottom: '1px solid #111111' }}>
+            <Box sx={{ maxWidth: 1360, mx: 'auto', px: { xs: 2, sm: 3.5 }, height: 58, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Stack direction="row" alignItems="center" spacing={1.25}>
+                <img src="/logo.png" alt="AI JobSnap" width={26} height={26} style={{ display: 'block', border: '1px solid #111111' }} />
+                <Typography className="mono" sx={{ fontWeight: 600, fontSize: '0.84rem', letterSpacing: '0.04em' }}>
+                  AI JOBSNAP
+                </Typography>
+              </Stack>
+
+              <Stack direction="row" spacing={2.5} alignItems="center">
+                <Stack direction="row" spacing={2} sx={{ display: { xs: 'none', md: 'flex' } }}>
+                  <a href="https://www.instagram.com/aijobsnap/" target="_blank" rel="noopener" className="mono" style={{ fontSize: '0.72rem', color: '#4a4843', textDecoration: 'none' }}>
+                    INSTAGRAM ↗
+                  </a>
+                  <a href="https://www.threads.net/@musab_thedev" target="_blank" rel="noopener" className="mono" style={{ fontSize: '0.72rem', color: '#4a4843', textDecoration: 'none' }}>
+                    THREADS ↗
+                  </a>
+                  <a href="https://youtu.be/nmiOD2pacP4" target="_blank" rel="noopener" className="mono" style={{ fontSize: '0.72rem', color: '#4a4843', textDecoration: 'none' }}>
+                    YOUTUBE ↗
+                  </a>
+                </Stack>
+
+                <Button
+                  variant="outlined"
+                  size="small"
+                  href="https://www.aijobsnap.com"
+                  target="_blank"
+                  rel="noopener"
+                  sx={{ borderColor: '#111111', color: '#111111', px: 1.8, '&:hover': { bgcolor: '#111111', color: '#ffffff', borderColor: '#111111' } }}
+                >
+                  OPEN JOBSNAP ↗
+                </Button>
+              </Stack>
+            </Box>
+          </Box>
+
+          {/* 3-Column Editorial Broadsheet Grid: Left Instagram Rail | Center ATS Checker | Right Threads & YouTube Rail */}
+          <Box
+            sx={{
+              maxWidth: 1360,
+              mx: 'auto',
+              px: { xs: 2, sm: 3.5 },
+              pt: { xs: 4, lg: 5.5 },
+              pb: 9,
+              display: 'grid',
+              gridTemplateColumns: { xs: '1fr', lg: '268px minmax(0, 1fr) 268px' },
+              gap: { xs: 4, lg: 4.5 },
+              alignItems: 'start',
+            }}
+          >
+            {/* LEFT RAIL: Real AI JobSnap Instagram Posts */}
+            <Box component="aside" className="fade-in-el no-print" sx={{ order: { xs: 2, lg: 1 } }}>
+              <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ pb: 1, mb: 2, borderBottom: '1px solid #111111' }}>
+                <Typography className="mono" sx={{ fontSize: '0.7rem', fontWeight: 600, letterSpacing: '0.06em' }}>
+                  INSTAGRAM · @AIJOBSNAP
+                </Typography>
+                <a href="https://www.instagram.com/aijobsnap/" target="_blank" rel="noopener" className="mono" style={{ fontSize: '0.68rem', color: '#0b4635', textDecoration: 'underline' }}>
+                  FOLLOW ↗
+                </a>
+              </Stack>
+
+              <Stack spacing={2.5}>
+                {INSTAGRAM_POSTS.map((post) => (
+                  <a key={post.img} href={post.url} target="_blank" rel="noopener" className="social-card">
+                    <Box className="poster-bevel">
+                      <img
+                        src={post.img}
+                        alt={post.title}
+                        loading="lazy"
+                      />
+                    </Box>
+                    <Box sx={{ p: 1.6 }}>
+                      <Typography className="mono" sx={{ fontSize: '0.62rem', fontWeight: 600, color: '#0b4635', mb: 0.4 }}>
+                        {post.tag}
+                      </Typography>
+                      <Typography sx={{ fontSize: '0.84rem', fontWeight: 600, color: '#111111', lineHeight: 1.35 }}>
+                        {post.title}
+                      </Typography>
+                      <Typography sx={{ fontSize: '0.76rem', color: '#4a4843', mt: 0.5, lineHeight: 1.5 }}>
+                        {post.caption}
+                      </Typography>
+                    </Box>
+                  </a>
+                ))}
+              </Stack>
+            </Box>
+
+            {/* CENTER COLUMN: Clean, Simple ATS Resume Checker */}
+            <Box component="main" sx={{ order: { xs: 1, lg: 2 }, maxWidth: 720, width: '100%', mx: 'auto' }}>
+              <Box className="fade-in-el" sx={{ mb: 4 }}>
+                <Typography className="mono" sx={{ fontSize: '0.74rem', fontWeight: 600, color: '#0b4635', letterSpacing: '0.08em', mb: 1.2 }}>
+                  FREE ATS RESUME CHECK · 2025 &amp; 2026 GRADUATES
+                </Typography>
+                <Typography
+                  component="h1"
+                  className="display-heading"
+                  sx={{ fontSize: { xs: '2.3rem', sm: '3.2rem' }, fontWeight: 700, lineHeight: 1.07, color: '#111111' }}
+                >
+                  Beat the ATS <em style={{ fontWeight: 600, color: '#0b4635' }}>before</em> you hit Apply.
+                </Typography>
+                <Typography sx={{ fontSize: { xs: '0.96rem', sm: '1.04rem' }, color: '#4a4843', mt: 1.6, lineHeight: 1.6 }}>
+                  Check your ATS score, spot missing keywords, and get our top 3 fixes in 10 seconds — built for freshers applying through AI JobSnap.
+                </Typography>
+              </Box>
+
+              {!result ? (
+                <Box component="form" onSubmit={handleSubmit} className="sharp-box fade-in-el" sx={{ p: { xs: 2.5, sm: 3.75 } }}>
+                  <Stack spacing={2.8}>
+                    {/* STEP 1: Required Prominent Email */}
+                    <Box sx={{ p: 2.2, bgcolor: '#e5f0eb', border: '1px solid #0b4635', borderLeft: '4px solid #0b4635' }}>
+                      <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 0.7 }} flexWrap="wrap" gap={0.5}>
+                        <Typography className="mono" sx={{ fontSize: '0.72rem', fontWeight: 600, color: '#0b4635', letterSpacing: '0.05em' }}>
+                          STEP 1 · YOUR EMAIL (REQUIRED)
+                        </Typography>
+                        <Typography className="mono" sx={{ fontSize: '0.68rem', color: '#0b4635' }}>
+                          UNLOCKS FULL REPORT
+                        </Typography>
+                      </Stack>
+                      <Typography sx={{ fontSize: '0.84rem', color: '#111111', mb: 1.2 }}>
+                        Enter your email to receive your ATS breakdown and weekly verified fresher roles from AI JobSnap.
+                      </Typography>
+                      <TextField
+                        fullWidth
+                        required
+                        type="email"
+                        size="small"
+                        placeholder="you@college.edu"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                      />
+                    </Box>
+
+                    {/* STEP 2: Target Role (Anchored in-flow so it always scrolls with the page) */}
+                    <Box ref={roleBoxRef} sx={{ position: 'relative' }}>
+                      <Typography className="mono" sx={{ fontSize: '0.72rem', fontWeight: 600, color: '#4a4843', letterSpacing: '0.05em', mb: 0.8 }}>
+                        STEP 2 · TARGET ROLE
+                      </Typography>
+                      <Box
+                        role="button"
+                        tabIndex={0}
+                        aria-expanded={roleOpen}
+                        onClick={() => setRoleOpen((o) => !o)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setRoleOpen((o) => !o); }
+                          if (e.key === 'Escape') setRoleOpen(false);
+                        }}
+                        sx={{
+                          cursor: 'pointer',
+                          px: 1.6,
+                          py: 1.05,
+                          border: '1px solid #111111',
+                          bgcolor: '#ffffff',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          fontSize: '0.92rem',
+                          color: '#111111',
+                          '&:hover': { borderColor: '#0b4635' },
+                        }}
+                      >
+                        <span>{targetRole}</span>
+                        <span className="mono" style={{ fontSize: '0.72rem', color: '#4a4843' }}>
+                          {roleOpen ? '▲' : '▼'}
+                        </span>
+                      </Box>
+
+                      {roleOpen && (
+                        <Box
+                          sx={{
+                            position: 'absolute',
+                            top: '100%',
+                            left: 0,
+                            right: 0,
+                            mt: '2px',
+                            zIndex: 50,
+                            bgcolor: '#ffffff',
+                            border: '1px solid #111111',
+                            boxShadow: '4px 4px 0 #111111',
+                            maxHeight: 240,
+                            overflowY: 'auto',
+                          }}
+                        >
+                          {ROLES.map((r) => {
+                            const selected = r === targetRole;
+                            return (
+                              <Box
+                                key={r}
+                                onClick={() => { setTargetRole(r); setRoleOpen(false); }}
+                                sx={{
+                                  cursor: 'pointer',
+                                  px: 1.6,
+                                  py: 1.05,
+                                  fontSize: '0.9rem',
+                                  borderBottom: '1px solid #ece8df',
+                                  '&:last-of-type': { borderBottom: 'none' },
+                                  bgcolor: selected ? '#e5f0eb' : '#ffffff',
+                                  color: selected ? '#0b4635' : '#111111',
+                                  fontWeight: selected ? 600 : 400,
+                                  '&:hover': { bgcolor: selected ? '#d7e8df' : '#faf8f3' },
+                                }}
+                              >
+                                {r}
+                              </Box>
+                            );
+                          })}
+                        </Box>
+                      )}
+                    </Box>
+
+                    {/* STEP 3: Resume Upload or Paste */}
+                    <Box>
+                      <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }} flexWrap="wrap" gap={1}>
+                        <Typography className="mono" sx={{ fontSize: '0.72rem', fontWeight: 600, color: '#4a4843', letterSpacing: '0.05em' }}>
+                          STEP 3 · YOUR RESUME
+                        </Typography>
+                        <Typography
+                          className="mono"
+                          onClick={handleLoadSample}
+                          sx={{ cursor: 'pointer', fontSize: '0.72rem', fontWeight: 600, color: '#0b4635', textDecoration: 'underline' }}
+                        >
+                          TRY SAMPLE RESUME
+                        </Typography>
+                      </Stack>
+
+                      <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', border: '1px solid #111111', mb: 1.5 }}>
+                        {[
+                          { id: 'upload', label: 'UPLOAD PDF / DOCX' },
+                          { id: 'paste', label: 'PASTE RESUME TEXT' },
+                        ].map((tab, idx) => {
+                          const active = inputMode === tab.id;
+                          return (
+                            <Box
+                              key={tab.id}
+                              onClick={() => { setInputMode(tab.id); setError(''); }}
+                              sx={{
+                                cursor: 'pointer',
+                                py: 1.1,
+                                textAlign: 'center',
+                                borderRight: idx === 0 ? '1px solid #111111' : 'none',
+                                bgcolor: active ? '#111111' : '#ffffff',
+                                color: active ? '#ffffff' : '#4a4843',
+                              }}
+                            >
+                              <Typography className="mono" sx={{ fontSize: '0.72rem', fontWeight: 600 }}>
+                                {tab.label}
+                              </Typography>
+                            </Box>
+                          );
+                        })}
+                      </Box>
+
+                      {inputMode === 'upload' ? (
+                        <Box
+                          className={`dropzone-simple ${dragActive ? 'drag-active' : ''}`}
+                          onClick={() => fileInputRef.current && fileInputRef.current.click()}
+                          onDragOver={(e) => { e.preventDefault(); setDragActive(true); }}
+                          onDragLeave={() => setDragActive(false)}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            setDragActive(false);
+                            if (e.dataTransfer.files?.[0]) handleFilePick(e.dataTransfer.files[0]);
+                          }}
+                          sx={{ p: 4, textAlign: 'center', cursor: 'pointer' }}
+                        >
+                          <input
+                            ref={fileInputRef}
+                            type="file"
+                            accept=".pdf,.docx,.txt"
+                            style={{ display: 'none' }}
+                            onChange={(e) => handleFilePick(e.target.files?.[0])}
+                          />
+                          {file ? (
+                            <Box>
+                              <Typography className="mono" sx={{ fontSize: '0.72rem', color: '#0b4635', fontWeight: 600, mb: 0.5 }}>
+                                FILE READY
+                              </Typography>
+                              <Typography sx={{ fontWeight: 600, fontSize: '0.96rem' }}>{file.name}</Typography>
+                              <Button
+                                size="small"
+                                onClick={(e) => { e.stopPropagation(); setFile(null); }}
+                                sx={{ mt: 1.2, border: '1px solid #111111', color: '#111111' }}
+                              >
+                                REMOVE FILE
+                              </Button>
+                            </Box>
+                          ) : (
+                            <Box>
+                              <Typography sx={{ fontWeight: 600, fontSize: '0.96rem', color: '#111111' }}>
+                                Drop your resume PDF or DOCX here
+                              </Typography>
+                              <Typography sx={{ fontSize: '0.84rem', color: '#706c64', mt: 0.5 }}>
+                                or click to browse from your computer
+                              </Typography>
+                            </Box>
+                          )}
+                        </Box>
+                      ) : (
+                        <TextField
+                          multiline
+                          rows={7}
+                          fullWidth
+                          placeholder="Paste your resume text here..."
+                          value={resumeText}
+                          onChange={(e) => setResumeText(e.target.value)}
+                        />
+                      )}
+                    </Box>
+
+                    {error && (
+                      <Alert severity="error" sx={{ border: '1px solid #9f1d1d', bgcolor: '#f9e8e8', color: '#9f1d1d', fontSize: '0.86rem' }}>
+                        {error}
+                      </Alert>
+                    )}
+
+                    {loading && (
+                      <LinearProgress sx={{ height: 4, bgcolor: '#e5e0d5', '& .MuiLinearProgress-bar': { bgcolor: '#0b4635' } }} />
+                    )}
+
+                    <Button
+                      type="submit"
+                      variant="contained"
+                      fullWidth
+                      disabled={loading}
+                      sx={{
+                        py: 1.65,
+                        bgcolor: '#111111',
+                        color: '#ffffff',
+                        fontSize: '0.82rem',
+                        '&:hover': { bgcolor: '#0b4635' },
+                      }}
+                    >
+                      {loading ? 'CHECKING YOUR RESUME...' : 'GET MY FREE ATS SCORE →'}
+                    </Button>
+                  </Stack>
+                </Box>
+              ) : (
+                <Box className="sharp-box" sx={{ p: { xs: 2.5, sm: 3.75 } }}>
+                  <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', sm: 'center' }} spacing={2} sx={{ pb: 3, mb: 3, borderBottom: '1px solid #111111' }}>
+                    <Stack direction="row" spacing={2.5} alignItems="center">
+                      <Box sx={{ border: '1px solid #111111', px: 2.5, py: 1.5, bgcolor: score >= 75 ? '#e5f0eb' : '#faf8f3', textAlign: 'center' }}>
+                        <Typography className="mono" sx={{ fontSize: '2.2rem', fontWeight: 600, lineHeight: 1 }}>
+                          {score}
+                        </Typography>
+                        <Typography className="mono" sx={{ fontSize: '0.68rem', color: '#4a4843', mt: 0.4 }}>
+                          OUT OF 100
+                        </Typography>
+                      </Box>
+                      <Box>
+                        <Typography className="display-heading" sx={{ fontSize: '1.5rem', fontWeight: 700, lineHeight: 1.15 }}>
+                          {score >= 78 ? 'Strong ATS Match' : score >= 60 ? 'Good Start — Add Missing Skills' : 'Needs Quick Fixes Before Applying'}
+                        </Typography>
+                        <Typography sx={{ fontSize: '0.86rem', color: '#4a4843', mt: 0.5 }}>
+                          Role: <strong>{result.target_role || targetRole}</strong> · Saved for {email}
+                        </Typography>
+                      </Box>
+                    </Stack>
+
+                    <Button size="small" variant="outlined" onClick={() => window.print()} className="no-print" sx={{ borderColor: '#111111', color: '#111111' }}>
+                      SAVE PDF
+                    </Button>
+                  </Stack>
+
+                  <Box sx={{ mb: 3 }}>
+                    <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1.1 }}>
+                      <Typography className="mono" sx={{ fontSize: '0.72rem', fontWeight: 600, color: '#9f1d1d' }}>
+                        MISSING KEYWORDS TO ADD ({missingSkills.length})
+                      </Typography>
+                      {missingSkills.length > 0 && (
+                        <Typography
+                          className="mono"
+                          onClick={() => {
+                            navigator.clipboard.writeText(missingSkills.join(', '));
+                            setToast('Copied missing keywords.');
+                          }}
+                          sx={{ cursor: 'pointer', fontSize: '0.7rem', color: '#111111', textDecoration: 'underline' }}
+                        >
+                          COPY LIST
+                        </Typography>
+                      )}
+                    </Stack>
+                    <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.9 }}>
+                      {missingSkills.length ? (
+                        missingSkills.map((sk) => (
+                          <Box key={sk} className="mono" sx={{ px: 1.2, py: 0.5, border: '1px solid #9f1d1d', bgcolor: '#f9e8e8', color: '#9f1d1d', fontSize: '0.76rem', fontWeight: 600 }}>
+                            + {sk}
+                          </Box>
+                        ))
+                      ) : (
+                        <Typography sx={{ fontSize: '0.88rem', color: '#0b4635' }}>No major role keywords missing.</Typography>
+                      )}
+                    </Box>
+                  </Box>
+
+                  {matchedSkills.length > 0 && (
+                    <Box sx={{ mb: 3 }}>
+                      <Typography className="mono" sx={{ fontSize: '0.72rem', fontWeight: 600, color: '#0b4635', mb: 1.1 }}>
+                        MATCHED SKILLS ({matchedSkills.length})
+                      </Typography>
+                      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.9 }}>
+                        {matchedSkills.map((sk) => (
+                          <Box key={sk} className="mono" sx={{ px: 1.2, py: 0.5, border: '1px solid #0b4635', bgcolor: '#e5f0eb', color: '#0b4635', fontSize: '0.76rem', fontWeight: 600 }}>
+                            ✓ {sk}
+                          </Box>
+                        ))}
+                      </Box>
+                    </Box>
+                  )}
+
+                  {topFixes.length > 0 && (
+                    <Box sx={{ mb: 3.5 }}>
+                      <Typography className="mono" sx={{ fontSize: '0.72rem', fontWeight: 600, color: '#111111', mb: 1.1 }}>
+                        TOP FIXES TO BOOST YOUR SCORE
+                      </Typography>
+                      <Stack spacing={1.2}>
+                        {topFixes.map((fix, i) => (
+                          <Box key={i} sx={{ p: 1.5, border: '1px solid #d5cfc2', bgcolor: '#faf8f3' }}>
+                            <Typography sx={{ fontSize: '0.88rem', lineHeight: 1.55 }}>
+                              <strong className="mono" style={{ marginRight: 8 }}>0{i + 1}.</strong>
+                              {fix}
+                            </Typography>
+                          </Box>
+                        ))}
+                      </Stack>
+                    </Box>
+                  )}
+
+                  <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} className="no-print">
+                    <Button
+                      variant="contained"
+                      fullWidth
+                      href="https://www.aijobsnap.com"
+                      target="_blank"
+                      rel="noopener"
+                      sx={{ py: 1.45, bgcolor: '#0b4635', color: '#ffffff', '&:hover': { bgcolor: '#111111' } }}
+                    >
+                      APPLY TO MATCHED FRESHER JOBS ON AI JOBSNAP ↗
+                    </Button>
+                    <Button
+                      variant="outlined"
+                      onClick={() => setResult(null)}
+                      sx={{ py: 1.45, px: 3, borderColor: '#111111', color: '#111111', whiteSpace: 'nowrap' }}
+                    >
+                      CHECK ANOTHER
+                    </Button>
+                  </Stack>
+                </Box>
+              )}
+
+              {/* Simple 3-Question FAQ */}
+              <Box sx={{ mt: 5.5 }}>
+                <Typography className="display-heading" sx={{ fontSize: '1.4rem', fontWeight: 700, mb: 2 }}>
+                  Quick Questions
+                </Typography>
+                <Box sx={{ border: '1px solid #111111', bgcolor: '#ffffff' }}>
+                  {FAQ_ITEMS.map((item, idx) => (
+                    <Accordion
+                      key={item.q}
+                      disableGutters
+                      sx={{
+                        borderBottom: idx < FAQ_ITEMS.length - 1 ? '1px solid #111111' : 'none',
+                        '&:before': { display: 'none' },
+                      }}
+                    >
+                      <AccordionSummary expandIcon={<span className="mono" style={{ fontWeight: 600 }}>+</span>}>
+                        <Typography sx={{ fontWeight: 600, fontSize: '0.9rem' }}>{item.q}</Typography>
+                      </AccordionSummary>
+                      <AccordionDetails sx={{ pt: 0, bgcolor: '#faf8f3', borderTop: '1px solid #e5e0d5' }}>
+                        <Typography sx={{ fontSize: '0.86rem', color: '#4a4843', lineHeight: 1.65, pt: 1.2 }}>
+                          {item.a}
+                        </Typography>
+                      </AccordionDetails>
+                    </Accordion>
+                  ))}
+                </Box>
+              </Box>
+            </Box>
+
+            {/* RIGHT RAIL: Real Threads Dispatches & YouTube Launch Videos */}
+            <Box component="aside" className="fade-in-el no-print" sx={{ order: { xs: 3, lg: 3 } }}>
+              <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ pb: 1, mb: 2, borderBottom: '1px solid #111111' }}>
+                <Typography className="mono" sx={{ fontSize: '0.7rem', fontWeight: 600, letterSpacing: '0.06em' }}>
+                  THREADS &amp; VIDEO
+                </Typography>
+                <a href="https://www.threads.net/@musab_thedev" target="_blank" rel="noopener" className="mono" style={{ fontSize: '0.68rem', color: '#0b4635', textDecoration: 'underline' }}>
+                  @MUSAB_THEDEV ↗
+                </a>
+              </Stack>
+
+              <Stack spacing={2.4}>
+                {THREADS_DISPATCHES.map((post, idx) => (
+                  <a key={idx} href={post.url} target="_blank" rel="noopener" className="thread-card">
+                    <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}>
+                      <Typography className="mono" sx={{ fontSize: '0.62rem', fontWeight: 600, color: '#0b4635' }}>
+                        {post.platform}
+                      </Typography>
+                      <Typography className="mono" sx={{ fontSize: '0.6rem', color: '#706c64' }}>
+                        {post.date}
+                      </Typography>
+                    </Stack>
+                    <Typography sx={{ fontSize: '0.82rem', color: '#111111', lineHeight: 1.6 }}>
+                      “{post.body}”
+                    </Typography>
+                    <Typography className="mono" sx={{ fontSize: '0.66rem', fontWeight: 600, color: '#4a4843', mt: 1.25, pt: 1, borderTop: '1px solid #e5e0d5' }}>
+                      {post.footer}
+                    </Typography>
+                  </a>
+                ))}
+
+                {YOUTUBE_CLIPS.map((clip, idx) => (
+                  <a key={idx} href={clip.url} target="_blank" rel="noopener" className="social-card">
+                    {clip.img && (
+                      <Box className="poster-bevel">
+                        <img
+                          src={clip.img}
+                          alt={clip.title}
+                          loading="lazy"
+                        />
+                      </Box>
+                    )}
+                    <Box sx={{ p: 1.6 }}>
+                      <Typography className="mono" sx={{ fontSize: '0.62rem', fontWeight: 600, color: '#9f1d1d', mb: 0.45 }}>
+                        ▶ {clip.label}
+                      </Typography>
+                      <Typography sx={{ fontSize: '0.84rem', fontWeight: 600, color: '#111111', lineHeight: 1.4 }}>
+                        {clip.title}
+                      </Typography>
+                    </Box>
+                  </a>
+                ))}
+
+                {/* Compact Community Box */}
+                <Box sx={{ p: 2, border: '1px solid #111111', bgcolor: '#0b4635', color: '#ffffff' }}>
+                  <Typography className="mono" sx={{ fontSize: '0.66rem', letterSpacing: '0.07em', color: '#bfe3d3', mb: 0.6 }}>
+                    MATCH · FILL · LAND
+                  </Typography>
+                  <Typography className="display-heading" sx={{ fontSize: '1.18rem', fontWeight: 600, lineHeight: 1.25, mb: 1 }}>
+                    Skip the 100 cold applications.
+                  </Typography>
+                  <Typography sx={{ fontSize: '0.78rem', color: '#e5f0eb', lineHeight: 1.55, mb: 1.6 }}>
+                    Upload once on AI JobSnap to get AI-scored roles, skill roadmaps, and direct recruiter outreach.
+                  </Typography>
+                  <Button
+                    variant="contained"
+                    fullWidth
+                    size="small"
+                    href="https://www.aijobsnap.com"
+                    target="_blank"
+                    rel="noopener"
+                    sx={{ bgcolor: '#ffffff', color: '#111111', '&:hover': { bgcolor: '#f3f0e8' } }}
+                  >
+                    TRY AI JOBSNAP FREE ↗
+                  </Button>
+                </Box>
+              </Stack>
+            </Box>
+          </Box>
+
+          {/* Minimal Footer */}
+          <Box sx={{ maxWidth: 1360, mx: 'auto', px: { xs: 2, sm: 3.5 }, pb: 5 }}>
+            <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ pt: 2.5, borderTop: '1px solid #111111' }} flexWrap="wrap" gap={1.5}>
+              <Typography className="mono" sx={{ fontSize: '0.72rem', color: '#4a4843' }}>
+                © AI JOBSNAP · BUILT FOR 2025 &amp; 2026 GRADUATES
+              </Typography>
+              <Stack direction="row" spacing={2.5}>
+                <a href="https://www.instagram.com/aijobsnap/" target="_blank" rel="noopener" className="mono" style={{ fontSize: '0.72rem', color: '#111111', textDecoration: 'underline' }}>
+                  INSTAGRAM ↗
+                </a>
+                <a href="https://www.threads.net/@musab_thedev" target="_blank" rel="noopener" className="mono" style={{ fontSize: '0.72rem', color: '#111111', textDecoration: 'underline' }}>
+                  THREADS (@MUSAB_THEDEV) ↗
+                </a>
+                <a href="https://www.aijobsnap.com" target="_blank" rel="noopener" className="mono" style={{ fontSize: '0.72rem', color: '#111111', textDecoration: 'underline' }}>
+                  AIJOBSNAP.COM ↗
+                </a>
+              </Stack>
+            </Stack>
+          </Box>
+
+          <Snackbar
+            open={Boolean(toast)}
+            autoHideDuration={2800}
+            onClose={() => setToast('')}
+            message={toast}
+            anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+          />
+        </ThemeProvider>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+</body>
+</html>
