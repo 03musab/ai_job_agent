@@ -428,6 +428,100 @@ def test_growth_lead_magnet_referral_pro_unlock_and_fresher_roundup(tmp_path, mo
     assert stats["unlocked_pro"] is True
 
 
+def test_referral_requires_email_verification_and_cleans_up_on_smtp_failure(tmp_path, monkeypatch):
+    import hashlib
+    import sqlite3
+    from werkzeug.security import generate_password_hash
+    import app as app_module
+
+    db_file = str(tmp_path / "referral_verify_test.db")
+    orig_db_cls = app_module.JobDatabase
+    db_inst = orig_db_cls(db_path=db_file)
+    monkeypatch.setattr(app_module, "JobDatabase", lambda *a, **kw: orig_db_cls(db_path=db_file))
+
+    referrer_id = db_inst.add_user(
+        "ref_verify_owner",
+        generate_password_hash("Password123!"),
+        role="seeker",
+        email="owner@example.com",
+        is_pro=False,
+    )
+    code = db_inst.get_or_create_referral_code(referrer_id)
+
+    # 1. Pending email signups do NOT count until verified
+    p1 = db_inst.add_user(
+        "pending_one",
+        generate_password_hash("Password123!"),
+        role="seeker",
+        email="p1@example.com",
+        account_status="pending",
+    )
+    p2 = db_inst.add_user(
+        "pending_two",
+        generate_password_hash("Password123!"),
+        role="seeker",
+        email="p2@example.com",
+        account_status="pending",
+    )
+    assert db_inst.record_referral(code, p1) is True
+    assert db_inst.record_referral(code, p2) is True
+    assert db_inst.get_referral_stats(referrer_id)["count"] == 0
+    assert db_inst.get_referral_stats(referrer_id)["unlocked_pro"] is False
+    assert app_module.User.get(referrer_id).is_pro is False
+
+    # Activate p1 & p2 via /confirm-email/<token> -> referrer unlocks Pro on 2nd activation
+    client = app_module.app.test_client()
+    for idx, uid in enumerate((p1, p2), start=1):
+        raw_token = f"verify-token-{idx}"
+        token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+        conn = sqlite3.connect(db_file)
+        conn.execute(
+            """
+            INSERT INTO email_verification_tokens (user_id, token_hash, expires_at, created_at)
+            VALUES (?, ?, '2099-01-01T00:00:00', '2026-01-01T00:00:00')
+            """,
+            (uid, token_hash),
+        )
+        conn.commit()
+        conn.close()
+        resp = client.get(f"/confirm-email/{raw_token}")
+        assert resp.status_code == 200
+        assert db_inst.get_referral_stats(referrer_id)["count"] == idx
+
+    assert db_inst.get_referral_stats(referrer_id)["unlocked_pro"] is True
+    assert app_module.User.get(referrer_id).is_pro is True
+
+    # 2. SMTP failure during _create_email_account cleans up user_referrals + users and restores session ref code
+    orig_connect = app_module.connect_database
+
+    def fk_enforced_connect(path, *a, **kw):
+        conn = orig_connect(path, *a, **kw)
+        conn.execute("PRAGMA foreign_keys = ON")
+        return conn
+
+    monkeypatch.setattr(app_module, "connect_database", fk_enforced_connect)
+
+    def fail_verification_email(user_id, email):
+        raise RuntimeError("SMTP unavailable")
+
+    monkeypatch.setattr(app_module, "_create_email_verification_token", fail_verification_email)
+
+    with app_module.app.test_request_context("/register"):
+        app_module.session["referred_by_code"] = code
+        try:
+            app_module._create_email_account("smtp_fail_user", "Password123!", "smtpfail@example.com", "seeker")
+            assert False, "Expected RuntimeError on SMTP failure"
+        except RuntimeError:
+            pass
+        assert app_module.session.get("referred_by_code") == code
+
+    assert app_module.User.get_by_email("smtpfail@example.com") is None
+    conn = sqlite3.connect(db_file)
+    remaining_refs = conn.execute("SELECT COUNT(*) FROM user_referrals").fetchone()[0]
+    conn.close()
+    assert remaining_refs == 2
+
+
 def test_register_validates_password_rules_and_preserves_email():
     import app as app_module
 

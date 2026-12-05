@@ -2578,12 +2578,21 @@ class JobDatabase:
             conn.close()
 
     def get_referral_stats(self, user_id: int, goal: int = 2) -> Dict[str, Any]:
-        """Return referral code, count, goal, and Pro-unlock status for user_id."""
+        """Return referral code, verified referral count, goal, and Pro-unlock status for user_id."""
         code = self.get_or_create_referral_code(user_id)
         conn = connect_database(self.db_path, timeout=10)
         try:
             cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(*) FROM user_referrals WHERE referrer_user_id = ?", (user_id,))
+            cursor.execute(
+                """
+                SELECT COUNT(*)
+                FROM user_referrals ur
+                JOIN users u ON u.id = ur.referred_user_id
+                WHERE ur.referrer_user_id = ?
+                  AND COALESCE(u.account_status, 'active') = 'active'
+                """,
+                (user_id,),
+            )
             count = int((cursor.fetchone() or [0])[0] or 0)
             return {
                 'code': code,
@@ -2596,7 +2605,7 @@ class JobDatabase:
             conn.close()
 
     def record_referral(self, referral_code: str, referred_user_id: int, pro_goal: int = 2) -> bool:
-        """Credit a referral signup and auto-unlock Pro for the referrer once pro_goal is reached."""
+        """Record referral attribution and auto-unlock Pro once pro_goal active referrals are reached."""
         clean_code = (referral_code or '').strip().upper()
         if not clean_code or not referred_user_id:
             return False
@@ -2615,7 +2624,16 @@ class JobDatabase:
                 "INSERT OR IGNORE INTO user_referrals (referrer_user_id, referred_user_id, created_at) VALUES (?, ?, ?)",
                 (referrer_id, int(referred_user_id), now_iso),
             )
-            cursor.execute("SELECT COUNT(*) FROM user_referrals WHERE referrer_user_id = ?", (referrer_id,))
+            cursor.execute(
+                """
+                SELECT COUNT(*)
+                FROM user_referrals ur
+                JOIN users u ON u.id = ur.referred_user_id
+                WHERE ur.referrer_user_id = ?
+                  AND COALESCE(u.account_status, 'active') = 'active'
+                """,
+                (referrer_id,),
+            )
             total_refs = int((cursor.fetchone() or [0])[0] or 0)
             if total_refs >= pro_goal:
                 cursor.execute("UPDATE users SET is_pro = TRUE WHERE id = ?", (referrer_id,))
@@ -2623,6 +2641,43 @@ class JobDatabase:
             return True
         except Exception as err:
             logger.debug(f"Could not record referral {clean_code}: {err}")
+            return False
+        finally:
+            conn.close()
+
+    def evaluate_referral_unlock_for_referred_user(self, referred_user_id: int, pro_goal: int = 2) -> bool:
+        """Re-evaluate referrer Pro unlock when a previously pending referred user becomes active."""
+        if not referred_user_id:
+            return False
+        conn = connect_database(self.db_path, timeout=10)
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT referrer_user_id FROM user_referrals WHERE referred_user_id = ? LIMIT 1",
+                (int(referred_user_id),),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return False
+            referrer_id = int(row[0])
+            cursor.execute(
+                """
+                SELECT COUNT(*)
+                FROM user_referrals ur
+                JOIN users u ON u.id = ur.referred_user_id
+                WHERE ur.referrer_user_id = ?
+                  AND COALESCE(u.account_status, 'active') = 'active'
+                """,
+                (referrer_id,),
+            )
+            total_refs = int((cursor.fetchone() or [0])[0] or 0)
+            if total_refs >= pro_goal:
+                cursor.execute("UPDATE users SET is_pro = TRUE WHERE id = ?", (referrer_id,))
+                conn.commit()
+                return True
+            return False
+        except Exception as err:
+            logger.debug(f"Could not evaluate referral unlock for user {referred_user_id}: {err}")
             return False
         finally:
             conn.close()
@@ -9540,6 +9595,10 @@ def set_password(token):
                 abort(404)
             conn.commit()
             conn.close()
+            try:
+                JobDatabase().evaluate_referral_unlock_for_referred_user(invitation[1])
+            except Exception:
+                pass
             flash('Password set successfully. You can now sign in.', 'success')
             return redirect(url_for('login'))
     conn.close()
@@ -9628,6 +9687,7 @@ def register():
 
 def _create_email_account(username, password, email, role):
     database = JobDatabase()
+    pending_ref_code = (session.get('referred_by_code') or '').strip() if has_request_context() else ''
     user_id = database.add_user(
         username,
         generate_password_hash(password),
@@ -9644,17 +9704,32 @@ def _create_email_account(username, password, email, role):
     except (OSError, RuntimeError, smtplib.SMTPException, ValueError):
         conn = connect_database(database.db_path, timeout=10)
         try:
-            conn.execute(
+            cursor = conn.cursor()
+            cursor.execute(
                 "DELETE FROM email_verification_tokens WHERE user_id = ?",
                 (user_id,),
             )
-            conn.execute(
+            cursor.execute(
+                "DELETE FROM user_referrals WHERE referred_user_id = ?",
+                (user_id,),
+            )
+            cursor.execute(
+                "DELETE FROM user_details WHERE user_id = ?",
+                (user_id,),
+            )
+            cursor.execute(
+                "DELETE FROM user_reminders WHERE user_id = ?",
+                (user_id,),
+            )
+            cursor.execute(
                 "DELETE FROM users WHERE id = ? AND account_status = 'pending'",
                 (user_id,),
             )
             conn.commit()
         finally:
             conn.close()
+        if pending_ref_code and has_request_context():
+            session['referred_by_code'] = pending_ref_code
         raise
     return user_id
 
@@ -10084,6 +10159,10 @@ def reset_password(token):
                 WHERE id = ?
             """, (generate_password_hash(password), secrets.token_hex(24), record[1]))
             conn.commit()
+            try:
+                database.evaluate_referral_unlock_for_referred_user(record[1])
+            except Exception:
+                pass
             flash('Your password has been reset. You can now sign in.', 'success')
             return redirect(url_for('login'))
 
@@ -10128,6 +10207,10 @@ def confirm_email(token):
             conn.rollback()
             return render_template('email_verification.html', state='invalid')
         conn.commit()
+        try:
+            database.evaluate_referral_unlock_for_referred_user(verification[1])
+        except Exception:
+            pass
         return render_template(
             'email_verification.html',
             state='verified',
@@ -10657,6 +10740,10 @@ def google_auth_callback():
                     (db_user.id,),
                 )
                 conn.commit()
+                try:
+                    database.evaluate_referral_unlock_for_referred_user(db_user.id)
+                except Exception:
+                    pass
                 db_user = User.get(db_user.id)
         finally:
             conn.close()
