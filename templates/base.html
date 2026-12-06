@@ -7,7 +7,9 @@
     <title>{% block title %}{{ title | default('AI JobSnap - Smart Career Copilot') }}{% endblock %}</title>
     <meta name="description" content="{% block meta_description %}{{ og_description | default('Automate your job search with multi-source scraping, resume-aware relevance scoring, outreach generation, and scheduled application reports.') }}{% endblock %}">
     <meta name="theme-color" content="#10b981">
+    <link rel="icon" href="/favicon.ico" sizes="48x48">
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='assets/jobsnap-logo.svg') }}">
+    <link rel="icon" type="image/png" sizes="120x120" href="{{ url_for('static', filename='assets/jobsnap-logo-120.png') }}">
     <link rel="apple-touch-icon" href="{{ url_for('static', filename='assets/jobsnap-logo-120.png') }}">
     <link rel="canonical" href="{{ request.url }}">
     

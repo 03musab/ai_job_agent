@@ -62,7 +62,7 @@ from sqlalchemy import inspect
 from bs4 import BeautifulSoup
 from celery import Celery
 from celery.schedules import crontab
-from flask import Flask, abort, flash, has_request_context, jsonify, make_response, redirect, render_template, request, url_for, Response, stream_with_context, session
+from flask import Flask, abort, flash, has_request_context, jsonify, make_response, redirect, render_template, request, send_from_directory, url_for, Response, stream_with_context, session
 from flask_login import (LoginManager, UserMixin, current_user, login_required,
                          login_user, logout_user)
 from google.auth.transport.requests import Request
@@ -9067,6 +9067,15 @@ def referral_redirect(referral_code):
         flash("You've been invited to AI JobSnap! Create your free account to get started.", 'success')
     return redirect(url_for('login') + '#register')
 
+@app.route('/favicon.ico')
+def favicon():
+    return send_from_directory(
+        os.path.join(app.root_path, 'static', 'assets'),
+        'favicon.ico',
+        mimetype='image/vnd.microsoft.icon',
+        max_age=86400,
+    )
+
 @app.route('/robots.txt')
 def robots_txt():
     content = "User-agent: *\nAllow: /\nDisallow: /dashboard\nDisallow: /profile\nDisallow: /admin\nSitemap: " + request.url_root.rstrip('/') + "/sitemap.xml\n"
@@ -9076,11 +9085,9 @@ def robots_txt():
 def sitemap_xml():
     base_url = request.url_root.rstrip('/')
     urls = [
-        base_url + '/',
         base_url + '/login',
-        base_url + '/register',
         base_url + '/privacy',
-        base_url + '/terms'
+        base_url + '/terms',
     ]
     xml = ['<?xml version="1.0" encoding="UTF-8"?>']
     xml.append('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">')

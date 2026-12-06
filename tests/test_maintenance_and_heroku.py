@@ -522,6 +522,53 @@ def test_referral_requires_email_verification_and_cleans_up_on_smtp_failure(tmp_
     assert remaining_refs == 2
 
 
+def test_seo_favicons_clean_sitemap_and_indexnow():
+    import importlib.util
+    from pathlib import Path
+    import app as app_module
+
+    # 1. Main app (app.jobsnap.me)
+    client = app_module.app.test_client()
+    fav_resp = client.get("/favicon.ico")
+    assert fav_resp.status_code == 200
+    assert len(fav_resp.data) > 500
+
+    sitemap_resp = client.get("/sitemap.xml")
+    assert sitemap_resp.status_code == 200
+    sitemap_text = sitemap_resp.data.decode("utf-8")
+    assert "/login</loc>" in sitemap_text
+    assert "/privacy</loc>" in sitemap_text
+    assert "/terms</loc>" in sitemap_text
+    assert "/register</loc>" not in sitemap_text
+    assert "<loc>http://localhost/</loc>" not in sitemap_text
+
+    login_resp = client.get("/login")
+    assert login_resp.status_code == 200
+    assert b"https://ats.jobsnap.me/" in login_resp.data
+    assert b"https://jobsnap.me/" in login_resp.data
+    assert b'href="/favicon.ico"' in login_resp.data
+
+    # 2. Standalone ATS growth site (ats.jobsnap.me)
+    growth_path = Path(app_module.__file__).resolve().parent / "marketing" / "growth_site" / "server.py"
+    spec = importlib.util.spec_from_file_location("growth_site_seo_test", str(growth_path))
+    growth_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(growth_mod)
+
+    g_client = growth_mod.growth_app.test_client()
+    assert g_client.get("/favicon.ico").status_code == 200
+
+    key = growth_mod.INDEXNOW_KEY
+    key_resp = g_client.get(f"/{key}.txt")
+    assert key_resp.status_code == 200
+    assert key_resp.data.decode("utf-8").strip() == key
+
+    home_resp = g_client.get("/")
+    assert home_resp.status_code == 200
+    assert b'href="/favicon.ico"' in home_resp.data
+    assert b"https://app.jobsnap.me/login" in home_resp.data
+    assert b"no-store" not in home_resp.data
+
+
 def test_register_validates_password_rules_and_preserves_email():
     import app as app_module
 

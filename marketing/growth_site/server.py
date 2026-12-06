@@ -33,6 +33,7 @@ from flask import Flask, Response, jsonify, request, send_from_directory
 
 BASE_DIR = Path(__file__).resolve().parent
 LEADS_DB = BASE_DIR / "leads.db"
+INDEXNOW_KEY = (os.environ.get("INDEXNOW_KEY") or "7f9c4e2a8b1d6f305a9e2c4b8d1f7a3e").strip()
 
 growth_app = Flask(__name__)
 
@@ -442,9 +443,22 @@ def score_resume_ats(resume_text: str, target_role: str) -> Dict[str, Any]:
 def _add_seo_headers(resp: Response) -> Response:
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-    if request.path.startswith(("/social/", "/logo.png")):
+    if request.path.startswith(("/social/", "/logo.png", "/favicon.ico")):
         resp.headers["Cache-Control"] = "public, max-age=86400"
     return resp
+
+
+@growth_app.route("/favicon.ico", methods=["GET"])
+def favicon():
+    assets_dir = BASE_DIR.parents[1] / "static" / "assets"
+    if (assets_dir / "favicon.ico").is_file():
+        return send_from_directory(str(assets_dir), "favicon.ico", mimetype="image/vnd.microsoft.icon")
+    return "", 404
+
+
+@growth_app.route(f"/{INDEXNOW_KEY}.txt", methods=["GET"])
+def indexnow_key_file():
+    return Response(INDEXNOW_KEY, mimetype="text/plain")
 
 
 @growth_app.route("/robots.txt", methods=["GET"])

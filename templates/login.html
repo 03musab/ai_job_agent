@@ -258,7 +258,11 @@
                 <button type="button" onclick="setAuthMode('register')" id="dotRegister" class="dot-indicator w-2.5 h-2.5 rounded-full bg-slate-300 hover:bg-slate-500 cursor-pointer" title="Create Account"></button>
             </div>
             {% endif %}
-            <div class="flex items-center justify-center gap-2.5 text-[11px] text-slate-400 font-medium">
+            <div class="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[11px] text-slate-400 font-medium">
+                <a href="https://jobsnap.me/" class="hover:text-slate-700 transition-colors">Home</a>
+                <span>·</span>
+                <a href="https://ats.jobsnap.me/" class="hover:text-slate-700 transition-colors">Free ATS Check</a>
+                <span>·</span>
                 <a href="{{ url_for('privacy') }}" class="hover:text-slate-700 transition-colors">Privacy Policy</a>
                 <span>·</span>
                 <a href="{{ url_for('terms') }}" class="hover:text-slate-700 transition-colors">Terms of Service</a>
