@@ -1,0 +1,159 @@
+{% extends "base.html" %}
+{% block title %}Social & Content Analytics - AI JobSnap Admin{% endblock %}
+{% block content %}
+<main id="social-root"
+      data-api-url="{{ url_for('api_admin_social') }}"
+      class="max-w-6xl mx-auto px-container-padding py-8 flex-1 flex flex-col gap-6 w-full">
+
+    {% include "partials/_admin_tabs.html" %}
+
+    <!-- Header & Platform Filter -->
+    <section class="border border-outline-variant rounded-xl p-5 bg-surface-container">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div>
+                <p class="font-data-mono text-[11px] text-primary uppercase tracking-widest mb-1">Growth &amp; Distribution</p>
+                <h1 class="font-headline-lg text-on-surface text-[22px] font-bold">YouTube, Instagram, Threads &amp; Reddit</h1>
+                <p class="font-body-sm text-[13px] text-on-surface-variant mt-1 flex flex-wrap items-center gap-2">
+                    <span>Live views, engagement, top posts, and high-intent Reddit thread pulse across all channels.</span>
+                    <span id="social-updated" class="font-data-mono text-[11px] tabular-nums text-on-surface-variant">Updated —</span>
+                </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+                <div id="social-filter-tabs" role="tablist" aria-label="Filter social channels"
+                     class="inline-flex flex-wrap items-center p-1 rounded-lg bg-surface-container-lowest border border-outline-variant gap-1">
+                    {% for key, lbl in [('all', 'All'), ('youtube', 'YouTube'), ('instagram', 'Instagram'), ('threads', 'Threads'), ('reddit', 'Reddit')] %}
+                    <button type="button"
+                            role="tab"
+                            data-platform="{{ key }}"
+                            aria-selected="{{ 'true' if key == 'all' else 'false' }}"
+                            class="social-tab-btn px-2.5 py-1.5 rounded-lg font-data-mono text-[11px] uppercase tracking-wider cursor-pointer analytics-transition {{ 'bg-primary text-on-primary font-bold' if key == 'all' else 'text-on-surface-variant hover:text-on-surface' }}">
+                        {{ lbl }}
+                    </button>
+                    {% endfor %}
+                </div>
+                <button type="button" id="social-refresh-btn"
+                        class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface font-body-sm text-[12px] font-medium hover:border-primary/50 hover:text-primary cursor-pointer analytics-transition">
+                    <span class="material-symbols-outlined text-[15px]" aria-hidden="true">refresh</span>
+                    <span>Refresh</span>
+                </button>
+                <a href="{{ url_for('api_admin_social') }}" target="_blank" rel="noopener noreferrer"
+                   class="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface-variant font-data-mono text-[11px] uppercase tracking-wider hover:text-primary hover:border-primary/50 analytics-transition">
+                    <span>JSON</span>
+                    <span class="material-symbols-outlined text-[14px]" aria-hidden="true">open_in_new</span>
+                </a>
+            </div>
+        </div>
+    </section>
+
+    <!-- 4-Channel Summary KPI Strip -->
+    <section aria-label="Channel Summary KPIs" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <article class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col justify-between gap-2">
+            <div class="flex items-center justify-between gap-2">
+                <span class="font-data-mono text-[11px] uppercase tracking-widest text-on-surface-variant">YouTube Views</span>
+                <span id="kpi-yt-status" class="analytics-skeleton h-5 w-16 rounded-full"></span>
+            </div>
+            <div id="kpi-yt-views" class="analytics-skeleton h-9 w-24 rounded-lg font-data-mono text-[28px] font-bold tabular-nums text-on-surface leading-tight"></div>
+            <p id="kpi-yt-sub" class="font-data-mono text-[11px] tabular-nums text-on-surface-variant">—</p>
+        </article>
+
+        <article class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col justify-between gap-2">
+            <div class="flex items-center justify-between gap-2">
+                <span class="font-data-mono text-[11px] uppercase tracking-widest text-on-surface-variant">Instagram</span>
+                <span id="kpi-ig-status" class="analytics-skeleton h-5 w-16 rounded-full"></span>
+            </div>
+            <div id="kpi-ig-followers" class="analytics-skeleton h-9 w-24 rounded-lg font-data-mono text-[28px] font-bold tabular-nums text-on-surface leading-tight"></div>
+            <p id="kpi-ig-sub" class="font-data-mono text-[11px] tabular-nums text-on-surface-variant">—</p>
+        </article>
+
+        <article class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col justify-between gap-2">
+            <div class="flex items-center justify-between gap-2">
+                <span class="font-data-mono text-[11px] uppercase tracking-widest text-on-surface-variant">Threads Views</span>
+                <span id="kpi-th-status" class="analytics-skeleton h-5 w-16 rounded-full"></span>
+            </div>
+            <div id="kpi-th-views" class="analytics-skeleton h-9 w-24 rounded-lg font-data-mono text-[28px] font-bold tabular-nums text-on-surface leading-tight"></div>
+            <p id="kpi-th-sub" class="font-data-mono text-[11px] tabular-nums text-on-surface-variant">—</p>
+        </article>
+
+        <article class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col justify-between gap-2">
+            <div class="flex items-center justify-between gap-2">
+                <span class="font-data-mono text-[11px] uppercase tracking-widest text-on-surface-variant">Reddit Pulse</span>
+                <span id="kpi-rd-status" class="analytics-skeleton h-5 w-16 rounded-full"></span>
+            </div>
+            <div id="kpi-rd-opps" class="analytics-skeleton h-9 w-24 rounded-lg font-data-mono text-[28px] font-bold tabular-nums text-on-surface leading-tight"></div>
+            <p id="kpi-rd-sub" class="font-data-mono text-[11px] tabular-nums text-on-surface-variant">—</p>
+        </article>
+    </section>
+
+    <!-- YOUTUBE PANEL -->
+    <section data-channel-panel="youtube" class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col gap-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+                <p class="font-data-mono text-[11px] text-primary uppercase tracking-widest">YouTube Channel</p>
+                <h2 class="font-headline-md text-on-surface text-[18px] font-bold mt-0.5">Shorts &amp; Video Performance</h2>
+            </div>
+            <a id="yt-channel-link" href="https://www.youtube.com/channel/UCGzFVd_JhWkMGUup2V9tcNg" target="_blank" rel="noopener noreferrer"
+               class="font-data-mono text-[11px] text-primary hover:underline uppercase tracking-wider">Open Channel &rarr;</a>
+        </div>
+        <div id="yt-chart-wrap" class="rounded-lg bg-surface-container-lowest border border-outline-variant p-3 min-h-[180px] flex items-center justify-center">
+            <div class="analytics-skeleton w-full h-[160px] rounded-lg"></div>
+        </div>
+        <div id="yt-table-wrap" class="overflow-x-auto">
+            <div class="analytics-skeleton h-28 w-full rounded-lg"></div>
+        </div>
+    </section>
+
+    <!-- INSTAGRAM + THREADS ROW -->
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <!-- INSTAGRAM PANEL -->
+        <section data-channel-panel="instagram" class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col gap-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                    <p class="font-data-mono text-[11px] text-primary uppercase tracking-widest">Instagram</p>
+                    <h2 class="font-headline-md text-on-surface text-[18px] font-bold mt-0.5">Reels &amp; Posts Breakdown</h2>
+                </div>
+                <a id="ig-profile-link" href="https://www.instagram.com/aijobsnap/" target="_blank" rel="noopener noreferrer"
+                   class="font-data-mono text-[11px] text-primary hover:underline uppercase tracking-wider">@aijobsnap &rarr;</a>
+            </div>
+            <div id="ig-body-wrap" class="flex flex-col gap-2.5">
+                <div class="analytics-skeleton h-24 w-full rounded-lg"></div>
+            </div>
+        </section>
+
+        <!-- THREADS PANEL -->
+        <section data-channel-panel="threads" class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col gap-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                    <p class="font-data-mono text-[11px] text-primary uppercase tracking-widest">Threads</p>
+                    <h2 class="font-headline-md text-on-surface text-[18px] font-bold mt-0.5">Views, Likes &amp; Replies</h2>
+                </div>
+                <a href="https://www.threads.net/@musab_thedev" target="_blank" rel="noopener noreferrer"
+                   class="font-data-mono text-[11px] text-primary hover:underline uppercase tracking-wider">@musab_thedev &rarr;</a>
+            </div>
+            <div id="th-body-wrap" class="flex flex-col gap-2.5">
+                <div class="analytics-skeleton h-24 w-full rounded-lg"></div>
+            </div>
+        </section>
+    </div>
+
+    <!-- REDDIT PANEL -->
+    <section data-channel-panel="reddit" class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col gap-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+                <p class="font-data-mono text-[11px] text-primary uppercase tracking-widest">Reddit Growth Radar</p>
+                <h2 class="font-headline-md text-on-surface text-[18px] font-bold mt-0.5">Live High-Intent Threads &amp; Activity</h2>
+            </div>
+            <div id="rd-sub-pills" class="flex flex-wrap items-center gap-1.5"></div>
+        </div>
+        <div id="rd-body-wrap" class="flex flex-col gap-3">
+            <div class="analytics-skeleton h-28 w-full rounded-lg"></div>
+        </div>
+    </section>
+
+    <!-- Shared Chart Tooltip -->
+    <div id="social-tooltip" role="status" aria-live="polite"
+         class="hidden fixed z-50 pointer-events-none rounded-lg border border-outline-variant bg-surface-container px-3 py-2 font-data-mono text-[11px] tabular-nums text-on-surface shadow-sm">
+    </div>
+</main>
+
+<script src="{{ url_for('static', filename='js/admin_social.js') }}" defer></script>
+{% endblock %}

@@ -448,8 +448,31 @@ def test_admin_analytics_routes_auth_403_and_csv_headers(tmp_path, monkeypatch):
     assert body["kpis"]["active_users"]["value"] >= 1
     assert body["kpis"]["open_bugs"]["value"] == 0
     assert len(body["directory"]["users"]) == 2
-    assert any(u["email"].endswith("***@jobsnap.me") or "***@jobsnap.me" in u["email"] for u in body["directory"]["users"])
+    assert any(u["email"] == "boss@jobsnap.me" for u in body["directory"]["users"])
     assert "counts" in body["inventory"]
+
+    # Social & Content dashboard routes (/admin/social & /api/admin/social)
+    social_page = client.get("/admin/social")
+    assert social_page.status_code == 200
+    assert b"YouTube, Instagram, Threads" in social_page.data
+    assert "no-store" in social_page.headers.get("Cache-Control", "")
+
+    monkeypatch.setattr(
+        "social_analytics_service.fetch_youtube_analytics",
+        lambda **kw: {"status": "connected", "summary": {"videos_count": 2, "total_views": 405, "avg_views": 202.5}, "videos": []},
+    )
+    import social_analytics_service as ssvc
+    ssvc.clear_social_cache()
+    social_api = client.get("/api/admin/social?platforms=youtube")
+    assert social_api.status_code == 200
+    assert social_api.get_json()["youtube"]["summary"]["total_views"] == 405
+
+    # Logout and verify non-admin gets 403 on /admin/social and 403 JSON on /api/admin/social
+    client.get("/logout")
+    assert client.get("/admin/social").status_code == 403
+    anon_soc = client.get("/api/admin/social")
+    assert anon_soc.status_code == 403 and anon_soc.is_json
+    client.post("/login", data={"username": "boss_admin", "password": "Password123!"})
 
     csv_resp = client.get("/api/admin/analytics?range=30d&format=csv")
     assert csv_resp.status_code == 200
@@ -465,11 +488,15 @@ def test_zero_raw_hex_in_new_analytics_assets():
 
     html_src = (root / "templates" / "admin_analytics.html").read_text(encoding="utf-8")
     js_src = (root / "static" / "js" / "admin_analytics.js").read_text(encoding="utf-8")
+    social_html = (root / "templates" / "admin_social.html").read_text(encoding="utf-8")
+    social_js = (root / "static" / "js" / "admin_social.js").read_text(encoding="utf-8")
     css_src = (root / "static" / "css" / "input.css").read_text(encoding="utf-8")
     analytics_css = css_src.split("Founder Command Center (/admin/analytics)", 1)[1]
 
     assert not hex_pat.findall(html_src), f"Raw hex found in admin_analytics.html: {hex_pat.findall(html_src)}"
     assert not hex_pat.findall(js_src), f"Raw hex found in admin_analytics.js: {hex_pat.findall(js_src)}"
+    assert not hex_pat.findall(social_html), f"Raw hex found in admin_social.html: {hex_pat.findall(social_html)}"
+    assert not hex_pat.findall(social_js), f"Raw hex found in admin_social.js: {hex_pat.findall(social_js)}"
     assert not hex_pat.findall(analytics_css), f"Raw hex found in analytics CSS: {hex_pat.findall(analytics_css)}"
 
 

@@ -599,7 +599,7 @@ def aggregate_core_section(
                     "recruiter_username": str(r.get("recruiter_username") or ""),
                     "status": str(r["verification_status"] or "pending_review"),
                     "method": str(r["verification_method"] or ""),
-                    "work_email": mask_email(r["work_email"]),
+                    "work_email": mask_email(r["work_email"]) if mask_emails else str(r["work_email"] or ""),
                     "created_at": str(r["created_at"] or ""),
                 })
         else:
@@ -631,7 +631,7 @@ def aggregate_core_section(
                 recent_bugs.append({
                     "id": int(r["id"]),
                     "username": str(r["username"] or "anonymous"),
-                    "email": mask_email(r["user_email"]),
+                    "email": mask_email(r["user_email"]) if mask_emails else str(r["user_email"] or ""),
                     "category": str(r["category"] or "Other"),
                     "description": str(r["description"] or "")[:180],
                     "page_url": str(r["page_url"] or ""),

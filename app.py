@@ -14882,7 +14882,7 @@ def api_admin_analytics():
             outreach_engine=shared_pg_engine,
             jobs_db_path=jobs_db_path,
             outreach_db_path=outreach_db_path,
-            mask_emails=True,
+            mask_emails=False,
         )
         resp = make_response(jsonify(payload))
         resp.headers['Cache-Control'] = 'private, no-store'
@@ -14890,6 +14890,35 @@ def api_admin_analytics():
     except Exception as exc:
         logger.exception('Admin analytics aggregation failed (range=%s, fmt=%s)', range_key, fmt)
         resp = make_response(jsonify({'error': f'Analytics error: {type(exc).__name__}'}), 500)
+        resp.headers['Cache-Control'] = 'private, no-store'
+        return resp
+
+
+@app.route('/admin/social', methods=['GET'])
+@require_admin
+def admin_social():
+    """Render the Social & Content Analytics dashboard (YouTube, Instagram, Threads, Reddit)."""
+    resp = make_response(render_template('admin_social.html'))
+    resp.headers['Cache-Control'] = 'private, no-store'
+    return resp
+
+
+@app.route('/api/admin/social', methods=['GET'])
+@require_admin
+def api_admin_social():
+    """Return live Social & Content Analytics JSON across YouTube, Instagram, Threads, and Reddit."""
+    from social_analytics_service import get_social_analytics_payload, parse_platforms
+
+    platforms = parse_platforms(request.args.get('platforms'))
+    refresh = request.args.get('refresh', '').strip().lower() in ('1', 'true', 'yes')
+    try:
+        payload = get_social_analytics_payload(platforms=platforms, refresh=refresh)
+        resp = make_response(jsonify(payload))
+        resp.headers['Cache-Control'] = 'private, no-store'
+        return resp
+    except Exception as exc:
+        logger.exception('Admin social analytics failed (platforms=%s)', platforms)
+        resp = make_response(jsonify({'error': f'Social analytics error: {type(exc).__name__}'}), 500)
         resp.headers['Cache-Control'] = 'private, no-store'
         return resp
 

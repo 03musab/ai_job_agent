@@ -278,7 +278,7 @@
                     {% if current_user.is_admin %}
                         <a href="{{ url_for('admin_pro_invites') }}" @mouseenter="onHover($event)"
                            @click="activePill = { left: $el.offsetLeft + 'px', width: $el.offsetWidth + 'px', opacity: 1 }"
-                           class="nav-item relative z-10 px-3 py-1 rounded-md font-body-sm text-[13px] transition-colors {{ 'nav-item-active text-primary font-bold' if request.endpoint in ['admin_analytics', 'admin_pro_invites', 'admin_upload_contacts', 'admin_company_verifications', 'admin_security'] else 'text-on-surface-variant font-medium hover:text-on-surface' }}">
+                           class="nav-item relative z-10 px-3 py-1 rounded-md font-body-sm text-[13px] transition-colors {{ 'nav-item-active text-primary font-bold' if request.endpoint in ['admin_analytics', 'admin_social', 'admin_pro_invites', 'admin_upload_contacts', 'admin_company_verifications', 'admin_security'] else 'text-on-surface-variant font-medium hover:text-on-surface' }}">
                             Admin Panel
                         </a>
                     {% endif %}
@@ -397,6 +397,10 @@
                             <a href="{{ url_for('admin_analytics') }}" class="flex items-center gap-2.5 px-3 py-2 text-on-surface hover:bg-primary/10 hover:text-primary rounded-lg transition-colors font-medium">
                                 <span class="material-symbols-outlined text-[17px] text-primary">monitoring</span>
                                 <span>Founder Analytics</span>
+                            </a>
+                            <a href="{{ url_for('admin_social') }}" class="flex items-center gap-2.5 px-3 py-2 text-on-surface hover:bg-primary/10 hover:text-primary rounded-lg transition-colors font-medium">
+                                <span class="material-symbols-outlined text-[17px] text-primary">hub</span>
+                                <span>Social &amp; Content</span>
                             </a>
                             <a href="{{ url_for('admin_pro_invites') }}" class="flex items-center gap-2.5 px-3 py-2 text-on-surface hover:bg-primary/10 hover:text-primary rounded-lg transition-colors font-medium">
                                 <span class="material-symbols-outlined text-[17px] text-tertiary">verified</span>
