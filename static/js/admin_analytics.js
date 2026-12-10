@@ -609,20 +609,25 @@
             }
         } catch (err) {
             if (seq !== state.reqSeq) return;
+            const detail = err && err.message ? ` (${err.message})` : "";
             if (section === "core") {
                 const errBox = document.getElementById("band-kpis-error");
-                if (errBox) errBox.classList.remove("hidden");
-                renderBandError("chart-breakdown-wrap", "core", "Failed to load core breakdown.");
-                renderBandError("band-referrals-body", "core", "Failed to load referrals.");
-                renderBandError("band-verifications-body", "core", "Failed to load verification queue.");
-                renderBandError("band-bugs-body", "core", "Failed to load bug reports.");
+                if (errBox) {
+                    const msgSpan = errBox.querySelector("span");
+                    if (msgSpan) msgSpan.textContent = `Could not load core metrics${detail}.`;
+                    errBox.classList.remove("hidden");
+                }
+                renderBandError("chart-breakdown-wrap", "core", `Failed to load core breakdown${detail}.`);
+                renderBandError("band-referrals-body", "core", `Failed to load referrals${detail}.`);
+                renderBandError("band-verifications-body", "core", `Failed to load verification queue${detail}.`);
+                renderBandError("band-bugs-body", "core", `Failed to load bug reports${detail}.`);
             } else if (section === "ats") {
                 setMetricText(document.getElementById("kpi-ats-leads"), null, "", "Failed to fetch ATS metrics");
                 setMetricText(document.getElementById("kpi-ats-avg"), null, "", "Failed to fetch ATS metrics");
                 renderDeltaPill(document.getElementById("kpi-ats-delta"), null, state.range);
-                renderBandError("band-ats-body", "ats", "Failed to load ATS leads.");
+                renderBandError("band-ats-body", "ats", `Failed to load ATS leads${detail}.`);
             } else if (section === "social") {
-                renderBandError("band-social-body", "social", "Failed to load social metrics.");
+                renderBandError("band-social-body", "social", `Failed to load social metrics${detail}.`);
             }
         }
     }

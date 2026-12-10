@@ -28,9 +28,12 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from sqlalchemy import (
+    Boolean,
     Column,
+    Date,
     DateTime,
     MetaData,
+    String,
     Table,
     and_,
     asc,
@@ -247,25 +250,31 @@ def _reflect_table(engine: Engine, table_name: str) -> Optional[Table]:
     return Table(table_name, md, *cols)
 
 
-def _date_col_expr(col: Any, dialect_name: str):
-    """Compare string or timestamp date columns safely across SQLite and PostgreSQL."""
-    if (dialect_name or "").startswith("postgres"):
-        return cast(col, DateTime)
-    return col
+def _is_native_date_col(col: Any) -> bool:
+    return isinstance(getattr(col, "type", None), (DateTime, Date))
 
 
-def _bound_value(dt: datetime.datetime, dialect_name: str):
-    if (dialect_name or "").startswith("postgres"):
-        return dt.replace(tzinfo=None)
-    return dt.replace(tzinfo=None).isoformat()
+def _iso_text_expr(col: Any):
+    """Normalize ISO-8601 text timestamps ('YYYY-MM-DD HH:MM:SS' or 'YYYY-MM-DDTHH:MM:SS') without unsafe CAST."""
+    return func.replace(func.substr(func.trim(col), 1, 19), " ", "T")
+
+
+def _valid_iso_text_cond(col: Any):
+    return and_(
+        col.is_not(None),
+        func.substr(func.trim(col), 1, 10).like("____-__-__"),
+    )
 
 
 def _create_engine_for_path_or_url(path_or_url: str) -> Engine:
-    if path_or_url.startswith("postgres://"):
-        path_or_url = path_or_url.replace("postgres://", "postgresql://", 1)
-    if path_or_url.startswith("postgresql://") or path_or_url.startswith("sqlite:///"):
-        return create_engine(path_or_url, pool_pre_ping=True)
-    return create_engine(f"sqlite:///{Path(path_or_url).resolve().as_posix()}", pool_pre_ping=True)
+    raw = (path_or_url or "").strip()
+    if raw.startswith("postgres://"):
+        raw = raw.replace("postgres://", "postgresql+psycopg2://", 1)
+    elif raw.startswith("postgresql://"):
+        raw = raw.replace("postgresql://", "postgresql+psycopg2://", 1)
+    if raw.startswith(("postgresql+psycopg2://", "postgresql+psycopg://", "sqlite:///")):
+        return create_engine(raw, pool_pre_ping=True)
+    return create_engine(f"sqlite:///{Path(raw).resolve().as_posix()}", pool_pre_ping=True)
 
 
 def build_engines(
@@ -286,20 +295,34 @@ def build_engines(
 
 
 def _in_range_filter(col: Any, start_utc: Optional[datetime.datetime], end_utc: datetime.datetime, dialect_name: str):
-    expr = _date_col_expr(col, dialect_name)
-    conds = [col.is_not(None), expr <= _bound_value(end_utc, dialect_name)]
+    if _is_native_date_col(col):
+        end_v = end_utc.replace(tzinfo=None)
+        conds = [col.is_not(None), col <= end_v]
+        if start_utc is not None:
+            conds.append(col >= start_utc.replace(tzinfo=None))
+        return and_(*conds)
+
+    expr = _iso_text_expr(col)
+    end_s = end_utc.replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S")
+    conds = [_valid_iso_text_cond(col), expr <= end_s]
     if start_utc is not None:
-        conds.append(expr >= _bound_value(start_utc, dialect_name))
+        start_s = start_utc.replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S")
+        conds.append(expr >= start_s)
     return and_(*conds)
 
 
 def _in_prev_range_filter(col: Any, prev_start: datetime.datetime, prev_end: datetime.datetime, dialect_name: str):
-    expr = _date_col_expr(col, dialect_name)
-    return and_(
-        col.is_not(None),
-        expr >= _bound_value(prev_start, dialect_name),
-        expr < _bound_value(prev_end, dialect_name),
-    )
+    if _is_native_date_col(col):
+        return and_(
+            col.is_not(None),
+            col >= prev_start.replace(tzinfo=None),
+            col < prev_end.replace(tzinfo=None),
+        )
+
+    expr = _iso_text_expr(col)
+    ps = prev_start.replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S")
+    pe = prev_end.replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S")
+    return and_(_valid_iso_text_cond(col), expr >= ps, expr < pe)
 
 
 def aggregate_core_section(
@@ -348,11 +371,15 @@ def aggregate_core_section(
                 if has_status
                 else (users_t.c.id.is_not(None))
             )
-            pro_cond = (
-                and_(users_t.c.is_pro == True, verified_cond)  # noqa: E712
-                if has_pro
-                else (users_t.c.id < 0)
-            )
+            if has_pro:
+                is_pro_true = (
+                    users_t.c.is_pro.is_(True)
+                    if isinstance(getattr(users_t.c.is_pro, "type", None), Boolean)
+                    else (func.lower(cast(users_t.c.is_pro, String)).in_(("1", "true", "t")))
+                )
+                pro_cond = and_(is_pro_true, verified_cond)
+            else:
+                pro_cond = users_t.c.id < 0
 
             agg_cols = [
                 func.count(users_t.c.id).label("total_users"),
@@ -886,7 +913,7 @@ def get_analytics_payload(
 
     now = now_utc or datetime.datetime.now(datetime.timezone.utc)
     owns_engines = False
-    if jobs_engine is None or outreach_engine is None:
+    if "core" in clean_sections and (jobs_engine is None or outreach_engine is None):
         j_eng, o_eng, owns_engines = build_engines(
             jobs_db_path=jobs_db_path,
             outreach_db_path=outreach_db_path,
@@ -944,9 +971,11 @@ def get_analytics_payload(
             except Exception:
                 pass
 
-    if jobs_engine is not None and now_utc is None and not owns_engines:
-        pass
-    elif now_utc is None:
+    if owns_engines or ("core" not in clean_sections and now_utc is None):
+        if now_utc is None:
+            with _CACHE_LOCK:
+                _ANALYTICS_CACHE[cache_key] = (time.monotonic(), payload)
+    elif jobs_engine is not None and now_utc is None:
         with _CACHE_LOCK:
             _ANALYTICS_CACHE[cache_key] = (time.monotonic(), payload)
 

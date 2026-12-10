@@ -14785,44 +14785,54 @@ def api_admin_analytics():
     refresh = request.args.get('refresh', '').strip().lower() in ('1', 'true', 'yes')
     fmt = request.args.get('format', 'json').strip().lower()
 
-    jobs_db_path = JobDatabase().db_path
-    outreach_db_path = OutreachDatabase().db_path
+    shared_pg_engine = db.engine if is_postgres_configured() else None
+    jobs_db_path = JobDatabase().db_path if shared_pg_engine is None else 'jobs.db'
+    outreach_db_path = OutreachDatabase().db_path if shared_pg_engine is None else 'outreach.db'
 
-    if fmt == 'csv':
+    try:
+        if fmt == 'csv':
+            payload = get_analytics_payload(
+                range_key=range_key,
+                sections=('core', 'ats', 'social'),
+                refresh=True,
+                jobs_engine=shared_pg_engine,
+                outreach_engine=shared_pg_engine,
+                jobs_db_path=jobs_db_path,
+                outreach_db_path=outreach_db_path,
+                mask_emails=False,
+                max_recent=None,
+            )
+            csv_body = build_analytics_csv(payload)
+            today_stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d')
+            filename = f'jobsnap-analytics-{range_key}-{today_stamp}.csv'
+            return Response(
+                csv_body,
+                mimetype='text/csv; charset=utf-8',
+                headers={
+                    'Content-Disposition': f'attachment; filename="{filename}"',
+                    'Cache-Control': 'private, no-store',
+                },
+            )
+
+        sections = parse_sections(request.args.get('sections'))
         payload = get_analytics_payload(
             range_key=range_key,
-            sections=('core', 'ats', 'social'),
-            refresh=True,
+            sections=sections,
+            refresh=refresh,
+            jobs_engine=shared_pg_engine,
+            outreach_engine=shared_pg_engine,
             jobs_db_path=jobs_db_path,
             outreach_db_path=outreach_db_path,
-            mask_emails=False,
-            max_recent=None,
+            mask_emails=True,
         )
-        csv_body = build_analytics_csv(payload)
-        today_stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d')
-        filename = f'jobsnap-analytics-{range_key}-{today_stamp}.csv'
-        resp = Response(
-            csv_body,
-            mimetype='text/csv; charset=utf-8',
-            headers={
-                'Content-Disposition': f'attachment; filename="{filename}"',
-                'Cache-Control': 'private, no-store',
-            },
-        )
+        resp = make_response(jsonify(payload))
+        resp.headers['Cache-Control'] = 'private, no-store'
         return resp
-
-    sections = parse_sections(request.args.get('sections'))
-    payload = get_analytics_payload(
-        range_key=range_key,
-        sections=sections,
-        refresh=refresh,
-        jobs_db_path=jobs_db_path,
-        outreach_db_path=outreach_db_path,
-        mask_emails=True,
-    )
-    resp = make_response(jsonify(payload))
-    resp.headers['Cache-Control'] = 'private, no-store'
-    return resp
+    except Exception as exc:
+        logger.exception('Admin analytics aggregation failed (range=%s, fmt=%s)', range_key, fmt)
+        resp = make_response(jsonify({'error': f'Analytics error: {type(exc).__name__}'}), 500)
+        resp.headers['Cache-Control'] = 'private, no-store'
+        return resp
 
 
 @app.route('/start_scrape', methods=['POST'])

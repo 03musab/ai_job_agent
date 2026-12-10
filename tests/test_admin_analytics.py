@@ -369,6 +369,33 @@ def test_social_section_not_connected_when_files_absent(tmp_path):
     assert res == {"status": "not_connected", "items": []}
 
 
+def test_non_core_sections_never_open_sql_engine_and_malformed_dates_ignored(tmp_path, monkeypatch):
+    def boom(*a, **kw):
+        raise AssertionError("build_engines must not be called for non-core sections")
+
+    monkeypatch.setattr(svc, "build_engines", boom)
+    social_res = svc.get_analytics_payload(
+        range_key="30d",
+        sections=("social",),
+        refresh=True,
+        social_schedule_path=tmp_path / "none.json",
+        reddit_emailed_path=tmp_path / "none2.json",
+    )
+    assert social_res["social"] == {"status": "not_connected", "items": []}
+
+    # Malformed/empty dates in TEXT columns must never crash aggregation
+    now = datetime.datetime(2026, 12, 10, 12, 0, 0, tzinfo=datetime.timezone.utc)
+    eng = create_engine(f"sqlite:///{(tmp_path / 'dirty.db').as_posix()}")
+    _seed_fixture_db(eng, now, include_optional_cols=False)
+    with eng.begin() as conn:
+        conn.execute(text("INSERT INTO jobs (title, company, found_date) VALUES ('BadDate', 'X', ''), ('TextDate', 'Y', '2 days ago')"))
+        conn.execute(text("INSERT INTO outreach_logs (user_id, campaign_id, contact_id, channel, sent_date, status) VALUES (1, 1, 9, 'email', '', 'sent')"))
+    res = svc.aggregate_core_section(eng, eng, "7d", now_utc=now)
+    assert res["kpis"]["jobs"]["value"] == 5
+    assert res["kpis"]["outreach_sent"]["value"] == 2
+    eng.dispose()
+
+
 def test_admin_analytics_routes_auth_403_and_csv_headers(tmp_path, monkeypatch):
     import app as app_module
 
