@@ -672,3 +672,77 @@ html.theme-transitioning *::after {
     -webkit-text-fill-color: #94a3b8 !important;
     opacity: 1 !important;
 }
+
+
+/* ==========================================================================
+   Founder Command Center (/admin/analytics) — Token-Only Utilities (Zero Raw Hex)
+   ========================================================================== */
+.analytics-transition {
+    transition-property: color, background-color, border-color, opacity, width;
+    transition-duration: 180ms;
+    transition-timing-function: ease-out;
+}
+
+@keyframes analytics-pulse {
+    0%, 100% { opacity: 0.55; }
+    50% { opacity: 0.9; }
+}
+
+.analytics-skeleton {
+    background-color: var(--bg-surface-container-high);
+    animation: analytics-pulse 1.4s ease-in-out infinite;
+}
+
+.analytics-grid-line {
+    stroke: var(--border-outline-variant);
+    stroke-width: 1;
+    stroke-dasharray: 3 3;
+}
+
+.analytics-axis-text {
+    fill: var(--text-on-surface-variant);
+    font-family: "JetBrains Mono", monospace;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+
+.analytics-bar-label {
+    fill: var(--text-on-surface);
+    font-family: "Inter", -apple-system, sans-serif;
+    font-size: 11px;
+    text-transform: capitalize;
+}
+
+.analytics-bar-track {
+    fill: var(--bg-surface-container-high);
+}
+
+.analytics-bar-fill {
+    fill: var(--color-primary);
+}
+
+.analytics-series-primary {
+    stroke: var(--color-primary);
+}
+
+.analytics-series-primary-dot {
+    fill: var(--color-primary);
+}
+
+.analytics-series-secondary {
+    stroke: var(--color-secondary);
+}
+
+.analytics-series-secondary-dot {
+    fill: var(--color-secondary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .analytics-transition {
+        transition: none !important;
+    }
+    .analytics-skeleton {
+        animation: none !important;
+        opacity: 0.7;
+    }
+}

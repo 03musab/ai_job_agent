@@ -1,0 +1,303 @@
+{% extends "base.html" %}
+{% block title %}Founder Command Center - AI JobSnap Admin{% endblock %}
+{% block content %}
+<main id="analytics-root"
+      data-initial-range="{{ initial_range }}"
+      data-api-url="{{ url_for('api_admin_analytics') }}"
+      data-verifications-url="{{ url_for('admin_company_verifications') }}"
+      class="max-w-6xl mx-auto px-container-padding py-8 flex-1 flex flex-col gap-6 w-full">
+
+    {% include "partials/_admin_tabs.html" %}
+
+    <!-- BAND 1: Header & Controls -->
+    <section class="border border-outline-variant rounded-xl p-5 bg-surface-container">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div>
+                <p class="font-data-mono text-[11px] text-primary uppercase tracking-widest mb-1">Founder Command Center</p>
+                <h1 class="font-headline-lg text-on-surface text-[22px] font-bold">Analytics &amp; Growth</h1>
+                <p class="font-body-sm text-[13px] text-on-surface-variant mt-1 flex flex-wrap items-center gap-2">
+                    <span>Live product, referral, ATS lead magnet, and operations metrics (UTC).</span>
+                    <span class="font-data-mono text-[11px] tabular-nums text-on-surface-variant" id="analytics-updated">Updated —</span>
+                </p>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+                <!-- Range Segmented Control (Keyboard Operable Radiogroup) -->
+                <div id="analytics-range-group"
+                     role="radiogroup"
+                     aria-label="Analytics time range"
+                     class="inline-flex items-center p-1 rounded-lg bg-surface-container-lowest border border-outline-variant gap-1">
+                    {% for r_key, r_label in [('7d', '7d'), ('30d', '30d'), ('all', 'All')] %}
+                    <button type="button"
+                            role="radio"
+                            data-range="{{ r_key }}"
+                            aria-checked="{{ 'true' if initial_range == r_key else 'false' }}"
+                            tabindex="{{ '0' if initial_range == r_key else '-1' }}"
+                            class="analytics-range-btn px-3 py-1.5 rounded-lg font-data-mono text-[11px] uppercase tracking-wider cursor-pointer analytics-transition {{ 'bg-primary text-on-primary font-bold' if initial_range == r_key else 'text-on-surface-variant hover:text-on-surface' }}">
+                        {{ r_label }}
+                    </button>
+                    {% endfor %}
+                </div>
+
+                <button type="button"
+                        id="analytics-refresh-btn"
+                        class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface font-body-sm text-[12px] font-medium hover:border-primary/50 hover:text-primary cursor-pointer analytics-transition">
+                    <span class="material-symbols-outlined text-[15px]" aria-hidden="true">refresh</span>
+                    <span>Refresh</span>
+                </button>
+
+                <a id="analytics-export-csv"
+                   href="{{ url_for('api_admin_analytics', range=initial_range, format='csv') }}"
+                   class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-primary text-on-primary font-body-sm text-[12px] font-semibold hover:opacity-90 analytics-transition">
+                    <span class="material-symbols-outlined text-[15px]" aria-hidden="true">download</span>
+                    <span>Export CSV</span>
+                </a>
+
+                <a id="analytics-json-link"
+                   href="{{ url_for('api_admin_analytics', range=initial_range) }}"
+                   target="_blank"
+                   rel="noopener noreferrer"
+                   class="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface-variant font-data-mono text-[11px] uppercase tracking-wider hover:text-primary hover:border-primary/50 analytics-transition">
+                    <span>JSON</span>
+                    <span class="material-symbols-outlined text-[14px]" aria-hidden="true">open_in_new</span>
+                </a>
+            </div>
+        </div>
+    </section>
+
+    <!-- BAND 2: 6-Card KPI Strip -->
+    <section aria-label="Key Performance Indicators" class="flex flex-col gap-3">
+        <div id="band-kpis-error" class="hidden rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 flex items-center justify-between gap-3">
+            <span class="font-body-sm text-[13px] text-rose-600 dark:text-rose-400">Could not load core metrics.</span>
+            <button type="button" data-retry-section="core" class="px-3 py-1.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-data-mono text-[11px] text-on-surface hover:text-primary cursor-pointer">Retry</button>
+        </div>
+        <div id="kpi-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <!-- Card 1: Users -->
+            <article class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col justify-between gap-3" data-kpi-card="users">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="font-data-mono text-[11px] uppercase tracking-widest text-on-surface-variant">Users</span>
+                    <span id="kpi-users-delta" class="analytics-skeleton h-5 w-14 rounded-full"></span>
+                </div>
+                <div>
+                    <div id="kpi-total-users" class="analytics-skeleton h-9 w-24 rounded-lg font-data-mono text-[28px] font-bold tabular-nums text-on-surface leading-tight"></div>
+                    <p class="font-data-mono text-[11px] tabular-nums text-on-surface-variant mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <span>Active 7d: <strong id="kpi-active-users" class="text-on-surface">—</strong></span>
+                        <span>Verified: <strong id="kpi-verification-rate" class="text-primary">—</strong></span>
+                    </p>
+                </div>
+            </article>
+
+            <!-- Card 2: Pro Members -->
+            <article class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col justify-between gap-3" data-kpi-card="pro">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="font-data-mono text-[11px] uppercase tracking-widest text-on-surface-variant">Pro Members</span>
+                    <span id="kpi-pro-delta" class="analytics-skeleton h-5 w-14 rounded-full"></span>
+                </div>
+                <div>
+                    <div id="kpi-pro-members" class="analytics-skeleton h-9 w-24 rounded-lg font-data-mono text-[28px] font-bold tabular-nums text-on-surface leading-tight"></div>
+                    <p class="font-data-mono text-[11px] tabular-nums text-on-surface-variant mt-2">
+                        Referral unlocks (2/2): <strong id="kpi-pro-referral" class="text-primary">—</strong>
+                    </p>
+                </div>
+            </article>
+
+            <!-- Card 3: Jobs & Applications -->
+            <article class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col justify-between gap-3" data-kpi-card="jobs">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="font-data-mono text-[11px] uppercase tracking-widest text-on-surface-variant">Jobs + Applications</span>
+                    <span id="kpi-apps-delta" class="analytics-skeleton h-5 w-14 rounded-full"></span>
+                </div>
+                <div>
+                    <div id="kpi-applications" class="analytics-skeleton h-9 w-24 rounded-lg font-data-mono text-[28px] font-bold tabular-nums text-on-surface leading-tight"></div>
+                    <p class="font-data-mono text-[11px] tabular-nums text-on-surface-variant mt-2">
+                        Jobs tracked: <strong id="kpi-jobs-total" class="text-on-surface">—</strong>
+                    </p>
+                </div>
+            </article>
+
+            <!-- Card 4: Outreach Sent -->
+            <article class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col justify-between gap-3" data-kpi-card="outreach">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="font-data-mono text-[11px] uppercase tracking-widest text-on-surface-variant">Outreach Sent</span>
+                    <span id="kpi-outreach-delta" class="analytics-skeleton h-5 w-14 rounded-full"></span>
+                </div>
+                <div>
+                    <div id="kpi-outreach-sent" class="analytics-skeleton h-9 w-24 rounded-lg font-data-mono text-[28px] font-bold tabular-nums text-on-surface leading-tight"></div>
+                    <p class="font-data-mono text-[11px] text-on-surface-variant mt-2">
+                        Sent messages in window
+                    </p>
+                </div>
+            </article>
+
+            <!-- Card 5: ATS Leads -->
+            <article class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col justify-between gap-3" data-kpi-card="ats">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="font-data-mono text-[11px] uppercase tracking-widest text-on-surface-variant">ATS Leads</span>
+                    <span id="kpi-ats-delta" class="analytics-skeleton h-5 w-14 rounded-full"></span>
+                </div>
+                <div>
+                    <div id="kpi-ats-leads" class="analytics-skeleton h-9 w-24 rounded-lg font-data-mono text-[28px] font-bold tabular-nums text-on-surface leading-tight"></div>
+                    <p class="font-data-mono text-[11px] tabular-nums text-on-surface-variant mt-2 flex items-center justify-between gap-2">
+                        <span>Avg score: <strong id="kpi-ats-avg" class="text-primary">—</strong></span>
+                        <span id="kpi-ats-source" class="rounded-full px-2 py-0.5 border border-outline-variant text-[11px]">…</span>
+                    </p>
+                </div>
+            </article>
+
+            <!-- Card 6: Open Bugs & Pending Verifications -->
+            <article class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col justify-between gap-3" data-kpi-card="ops">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="font-data-mono text-[11px] uppercase tracking-widest text-on-surface-variant">Ops Queue</span>
+                    <span id="kpi-ops-pill" class="analytics-skeleton h-5 w-16 rounded-full"></span>
+                </div>
+                <div>
+                    <div id="kpi-pending-verifications" class="analytics-skeleton h-9 w-24 rounded-lg font-data-mono text-[28px] font-bold tabular-nums text-on-surface leading-tight"></div>
+                    <p class="font-data-mono text-[11px] tabular-nums text-on-surface-variant mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <span>Pending companies</span>
+                        <span>Open bugs: <strong id="kpi-open-bugs" class="text-on-surface">—</strong></span>
+                    </p>
+                </div>
+            </article>
+        </div>
+    </section>
+
+    <!-- BAND 3: Two Inline SVG Charts -->
+    <section aria-label="Trends and Breakdowns" class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <!-- Chart A: Signups & ATS Leads Line Chart -->
+        <article class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col gap-4">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                    <p class="font-data-mono text-[11px] text-primary uppercase tracking-widest">Acquisition Velocity</p>
+                    <h2 class="font-headline-md text-on-surface text-[17px] font-bold mt-0.5">Signups &amp; ATS Leads</h2>
+                </div>
+                <div class="flex items-center gap-3 font-data-mono text-[11px] text-on-surface-variant">
+                    <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-primary inline-block"></span>Signups</span>
+                    <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-secondary inline-block"></span>ATS Leads</span>
+                </div>
+            </div>
+            <div id="chart-timeseries-wrap" class="relative min-h-[220px] flex items-center justify-center rounded-lg bg-surface-container-lowest border border-outline-variant p-3">
+                <div class="analytics-skeleton w-full h-[196px] rounded-lg"></div>
+            </div>
+            <p id="chart-timeseries-note" class="hidden font-data-mono text-[11px] text-on-surface-variant"></p>
+        </article>
+
+        <!-- Chart B: Role / Auth / Application Funnel Horizontal Bars -->
+        <article class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col gap-4">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                    <p class="font-data-mono text-[11px] text-primary uppercase tracking-widest">Distribution</p>
+                    <h2 class="font-headline-md text-on-surface text-[17px] font-bold mt-0.5">Roles, Auth &amp; Funnel</h2>
+                </div>
+                <div id="breakdown-tabs" role="tablist" aria-label="Breakdown dimension" class="inline-flex items-center p-1 rounded-lg bg-surface-container-lowest border border-outline-variant gap-1">
+                    <button type="button" role="tab" data-breakdown="roles" aria-selected="true" class="breakdown-tab-btn px-2.5 py-1 rounded-lg font-data-mono text-[11px] bg-primary text-on-primary font-bold cursor-pointer analytics-transition">Roles</button>
+                    <button type="button" role="tab" data-breakdown="auth_methods" aria-selected="false" class="breakdown-tab-btn px-2.5 py-1 rounded-lg font-data-mono text-[11px] text-on-surface-variant hover:text-on-surface cursor-pointer analytics-transition">Auth</button>
+                    <button type="button" role="tab" data-breakdown="application_funnel" aria-selected="false" class="breakdown-tab-btn px-2.5 py-1 rounded-lg font-data-mono text-[11px] text-on-surface-variant hover:text-on-surface cursor-pointer analytics-transition">Funnel</button>
+                </div>
+            </div>
+            <div id="chart-breakdown-wrap" class="relative min-h-[220px] flex items-center justify-center rounded-lg bg-surface-container-lowest border border-outline-variant p-3">
+                <div class="analytics-skeleton w-full h-[196px] rounded-lg"></div>
+            </div>
+        </article>
+    </section>
+
+    <!-- BAND 4: Growth Row -->
+    <section aria-label="Growth Channels" class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <!-- Referral Leaderboard -->
+        <article class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col gap-4">
+            <div class="flex items-start justify-between gap-2">
+                <div>
+                    <p class="font-data-mono text-[11px] text-primary uppercase tracking-widest">Viral Loop</p>
+                    <h2 class="font-headline-md text-on-surface text-[17px] font-bold mt-0.5">Referral Leaderboard</h2>
+                </div>
+                <span class="font-data-mono text-[11px] text-on-surface-variant">Goal 2/2</span>
+            </div>
+            <div id="band-referrals-body" class="flex flex-col gap-2.5">
+                <div class="analytics-skeleton h-10 w-full rounded-lg"></div>
+                <div class="analytics-skeleton h-10 w-full rounded-lg"></div>
+                <div class="analytics-skeleton h-10 w-full rounded-lg"></div>
+            </div>
+        </article>
+
+        <!-- ATS Top Roles & Recent Leads -->
+        <article class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col gap-4">
+            <div class="flex items-start justify-between gap-2">
+                <div>
+                    <p class="font-data-mono text-[11px] text-primary uppercase tracking-widest">Lead Magnet</p>
+                    <h2 class="font-headline-md text-on-surface text-[17px] font-bold mt-0.5">ATS Checker Leads</h2>
+                </div>
+                <span id="ats-source-badge" class="rounded-full px-2.5 py-0.5 font-data-mono text-[11px] border border-outline-variant text-on-surface-variant">Loading</span>
+            </div>
+            <div id="band-ats-body" class="flex flex-col gap-3">
+                <div class="analytics-skeleton h-8 w-full rounded-lg"></div>
+                <div class="analytics-skeleton h-12 w-full rounded-lg"></div>
+                <div class="analytics-skeleton h-12 w-full rounded-lg"></div>
+            </div>
+        </article>
+
+        <!-- Social & Reddit Pipeline -->
+        <article class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col gap-4">
+            <div class="flex items-start justify-between gap-2">
+                <div>
+                    <p class="font-data-mono text-[11px] text-primary uppercase tracking-widest">Distribution</p>
+                    <h2 class="font-headline-md text-on-surface text-[17px] font-bold mt-0.5">Social &amp; Reddit</h2>
+                </div>
+                <span id="social-status-badge" class="rounded-full px-2.5 py-0.5 font-data-mono text-[11px] border border-outline-variant text-on-surface-variant">Loading</span>
+            </div>
+            <div id="band-social-body" class="flex flex-col gap-2.5">
+                <div class="analytics-skeleton h-12 w-full rounded-lg"></div>
+                <div class="analytics-skeleton h-12 w-full rounded-lg"></div>
+            </div>
+        </article>
+    </section>
+
+    <!-- BAND 5: Operations Row -->
+    <section aria-label="Operations Queue" class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <!-- Company Verification Queue -->
+        <article class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col gap-4">
+            <div class="flex items-center justify-between gap-2">
+                <div>
+                    <p class="font-data-mono text-[11px] text-primary uppercase tracking-widest">Trust &amp; Safety</p>
+                    <h2 class="font-headline-md text-on-surface text-[17px] font-bold mt-0.5">Company Verification Queue</h2>
+                </div>
+                <a href="{{ url_for('admin_company_verifications', status='pending_review') }}"
+                   class="font-data-mono text-[11px] text-primary hover:underline uppercase tracking-wider">
+                    Review all &rarr;
+                </a>
+            </div>
+            <div id="band-verifications-body" class="flex flex-col gap-2.5">
+                <div class="analytics-skeleton h-12 w-full rounded-lg"></div>
+                <div class="analytics-skeleton h-12 w-full rounded-lg"></div>
+            </div>
+        </article>
+
+        <!-- Recent Bug Reports -->
+        <article class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col gap-4">
+            <div class="flex items-center justify-between gap-2">
+                <div>
+                    <p class="font-data-mono text-[11px] text-primary uppercase tracking-widest">Stability</p>
+                    <h2 class="font-headline-md text-on-surface text-[17px] font-bold mt-0.5">Recent Bug Reports</h2>
+                </div>
+                <a href="{{ url_for('api_admin_bug_reports') }}"
+                   target="_blank"
+                   rel="noopener noreferrer"
+                   class="font-data-mono text-[11px] text-on-surface-variant hover:text-primary uppercase tracking-wider">
+                    Raw JSON &rarr;
+                </a>
+            </div>
+            <div id="band-bugs-body" class="flex flex-col gap-2.5">
+                <div class="analytics-skeleton h-12 w-full rounded-lg"></div>
+                <div class="analytics-skeleton h-12 w-full rounded-lg"></div>
+            </div>
+        </article>
+    </section>
+
+    <!-- Shared Chart Tooltip -->
+    <div id="analytics-tooltip"
+         role="status"
+         aria-live="polite"
+         class="hidden fixed z-50 pointer-events-none rounded-lg border border-outline-variant bg-surface-container px-3 py-2 font-data-mono text-[11px] tabular-nums text-on-surface shadow-sm">
+    </div>
+</main>
+
+<script src="{{ url_for('static', filename='js/admin_analytics.js') }}" defer></script>
+{% endblock %}

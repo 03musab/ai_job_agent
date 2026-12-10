@@ -14758,6 +14758,73 @@ def api_admin_bug_reports():
     return jsonify({'success': True, 'count': len(reports), 'reports': reports})
 
 
+@app.route('/admin/analytics', methods=['GET'])
+@require_admin
+def admin_analytics():
+    """Render the Founder Command Center analytics dashboard."""
+    from analytics_service import normalize_range
+
+    initial_range = normalize_range(request.args.get('range', '30d'))
+    resp = make_response(render_template('admin_analytics.html', initial_range=initial_range))
+    resp.headers['Cache-Control'] = 'private, no-store'
+    return resp
+
+
+@app.route('/api/admin/analytics', methods=['GET'])
+@require_admin
+def api_admin_analytics():
+    """Return Founder Command Center analytics JSON (or admin-only CSV export with ?format=csv)."""
+    from analytics_service import (
+        build_analytics_csv,
+        get_analytics_payload,
+        normalize_range,
+        parse_sections,
+    )
+
+    range_key = normalize_range(request.args.get('range', '30d'))
+    refresh = request.args.get('refresh', '').strip().lower() in ('1', 'true', 'yes')
+    fmt = request.args.get('format', 'json').strip().lower()
+
+    jobs_db_path = JobDatabase().db_path
+    outreach_db_path = OutreachDatabase().db_path
+
+    if fmt == 'csv':
+        payload = get_analytics_payload(
+            range_key=range_key,
+            sections=('core', 'ats', 'social'),
+            refresh=True,
+            jobs_db_path=jobs_db_path,
+            outreach_db_path=outreach_db_path,
+            mask_emails=False,
+            max_recent=None,
+        )
+        csv_body = build_analytics_csv(payload)
+        today_stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d')
+        filename = f'jobsnap-analytics-{range_key}-{today_stamp}.csv'
+        resp = Response(
+            csv_body,
+            mimetype='text/csv; charset=utf-8',
+            headers={
+                'Content-Disposition': f'attachment; filename="{filename}"',
+                'Cache-Control': 'private, no-store',
+            },
+        )
+        return resp
+
+    sections = parse_sections(request.args.get('sections'))
+    payload = get_analytics_payload(
+        range_key=range_key,
+        sections=sections,
+        refresh=refresh,
+        jobs_db_path=jobs_db_path,
+        outreach_db_path=outreach_db_path,
+        mask_emails=True,
+    )
+    resp = make_response(jsonify(payload))
+    resp.headers['Cache-Control'] = 'private, no-store'
+    return resp
+
+
 @app.route('/start_scrape', methods=['POST'])
 @login_required
 def start_scrape():

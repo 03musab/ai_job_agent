@@ -33,6 +33,8 @@ def require_admin(f):
     @wraps(f)
     def decorated_function(*args, **kwargs):
         if not current_user.is_authenticated or not getattr(current_user, 'is_admin', False):
+            if request.path.startswith('/api/'):
+                return jsonify({'error': 'Admin access required.'}), 403
             abort(403)
         return f(*args, **kwargs)
     return decorated_function
