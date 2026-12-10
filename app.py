@@ -1506,6 +1506,18 @@ class JobDatabase:
         if 'session_token' not in user_columns:
             cursor.execute("ALTER TABLE users ADD COLUMN session_token TEXT")
             conn.commit()
+        if 'created_at' not in user_columns:
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN created_at TEXT")
+                conn.commit()
+            except Exception:
+                pass
+        if 'last_login_at' not in user_columns:
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN last_login_at TEXT")
+                conn.commit()
+            except Exception:
+                pass
         try:
             cursor.execute("SELECT id FROM users WHERE session_token IS NULL OR TRIM(session_token) = ''")
             missing_tok_rows = cursor.fetchall()
@@ -1986,10 +1998,36 @@ class JobDatabase:
                 user_agent TEXT DEFAULT '',
                 viewport TEXT DEFAULT '',
                 email_sent INTEGER DEFAULT 0,
+                status TEXT DEFAULT 'open',
                 created_at TEXT NOT NULL,
                 FOREIGN KEY(user_id) REFERENCES users(id)
             )
         ''')
+        try:
+            cursor.execute("PRAGMA table_info(bug_reports)")
+            bug_cols = [col[1] for col in cursor.fetchall()]
+            if 'status' not in bug_cols:
+                cursor.execute("ALTER TABLE bug_reports ADD COLUMN status TEXT DEFAULT 'open'")
+                conn.commit()
+        except Exception:
+            pass
+        # Backfill users.created_at from real welcome reminder timestamps if present (never fabricated)
+        try:
+            cursor.execute("""
+                UPDATE users
+                SET created_at = (
+                    SELECT MIN(r.created_at)
+                    FROM user_reminders r
+                    WHERE r.user_id = users.id AND r.created_at IS NOT NULL AND TRIM(r.created_at) <> ''
+                )
+                WHERE created_at IS NULL OR TRIM(created_at) = ''
+            """)
+            conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
 
         conn.commit()
         conn.close()
@@ -2701,11 +2739,12 @@ class JobDatabase:
         cursor = conn.cursor()
         try:
             new_session_token = secrets.token_hex(24)
+            now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
             cursor.execute("""
                 INSERT INTO users
-                    (username, password_hash, role, email, is_pro, account_status, onboarding_completed, google_sub, avatar_url, session_token)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (clean_username, password_hash, role, clean_email, bool(is_pro), account_status, bool(onboarding_completed), clean_google_sub, clean_avatar_url, new_session_token))
+                    (username, password_hash, role, email, is_pro, account_status, onboarding_completed, google_sub, avatar_url, session_token, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (clean_username, password_hash, role, clean_email, bool(is_pro), account_status, bool(onboarding_completed), clean_google_sub, clean_avatar_url, new_session_token, now_iso))
             conn.commit()
             new_user_id = cursor.lastrowid
             logger.info(f"Created user: {clean_username} with role: {role}")
@@ -2732,6 +2771,23 @@ class JobDatabase:
         except sqlite3.OperationalError as e:
             logger.error(f"Database operational error during user creation: {e}")
             return None
+        finally:
+            conn.close()
+
+    def touch_user_login(self, user_id: int) -> None:
+        """Record the user's latest authenticated login timestamp (UTC ISO)."""
+        if not user_id:
+            return
+        conn = connect_database(self.db_path, timeout=10)
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET last_login_at = ? WHERE id = ?",
+                (datetime.datetime.now(datetime.timezone.utc).isoformat(), int(user_id)),
+            )
+            conn.commit()
+        except Exception as err:
+            logger.debug(f"Could not update last_login_at for user {user_id}: {err}")
         finally:
             conn.close()
 
@@ -10770,6 +10826,7 @@ def google_auth_callback():
         session['google_avatar_url'] = picture_url
 
     login_user(db_user, remember=True)
+    JobDatabase().touch_user_login(db_user.id)
     if not getattr(db_user, 'onboarding_completed', True):
         flash('Welcome to AI JobSnap! Choose your role to finish setting up your workspace.', 'info')
     else:
@@ -10997,6 +11054,7 @@ def api_admin_passkey_login_verify():
     db.update_admin_passkey_sign_count(stored['credential_id'], verified.new_sign_count)
     session.clear()
     login_user(db_user, remember=False)
+    JobDatabase().touch_user_login(db_user.id)
     flash('Signed in to Admin with Biometric Passkey!', 'success')
     return jsonify({
         'success': True,
@@ -11096,6 +11154,7 @@ def login():
                     return redirect(url_for('login', admin='1'))
                 session.clear()
                 login_user(db_user, remember=bool(request.form.get('remember')))
+                JobDatabase().touch_user_login(db_user.id)
                 if admin_login_mode and not db_user.is_admin:
                     logout_user()
                     flash('This account is not authorized for administrator access.', 'danger')

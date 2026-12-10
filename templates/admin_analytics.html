@@ -291,6 +291,64 @@
         </article>
     </section>
 
+    <!-- BAND 6: All Users Directory -->
+    <section aria-label="Users Directory" class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col gap-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+                <p class="font-data-mono text-[11px] text-primary uppercase tracking-widest">Accounts</p>
+                <h2 class="font-headline-md text-on-surface text-[17px] font-bold mt-0.5">Users Directory <span id="users-dir-count" class="font-data-mono text-[12px] font-normal text-on-surface-variant tabular-nums"></span></h2>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+                <input id="users-dir-search"
+                       type="search"
+                       placeholder="Filter username, email, role..."
+                       aria-label="Filter users directory"
+                       class="px-3 py-1.5 rounded-lg border border-outline-variant bg-surface-container-lowest text-on-surface font-body-sm text-[12px] w-56">
+                <select id="users-dir-filter" aria-label="Filter users by status or plan"
+                        class="px-2.5 py-1.5 rounded-lg border border-outline-variant bg-surface-container-lowest text-on-surface font-data-mono text-[11px]">
+                    <option value="all">All Users</option>
+                    <option value="pro">Pro Only</option>
+                    <option value="pending">Pending Verification</option>
+                    <option value="recruiter">Recruiters</option>
+                    <option value="google">Google Auth</option>
+                </select>
+            </div>
+        </div>
+        <div id="band-users-body" class="overflow-x-auto">
+            <div class="analytics-skeleton h-28 w-full rounded-lg"></div>
+        </div>
+    </section>
+
+    <!-- BAND 7: Platform Inventory & Recent Jobs -->
+    <section aria-label="Platform Inventory and Recent Jobs" class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <article class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col gap-4">
+            <div>
+                <p class="font-data-mono text-[11px] text-primary uppercase tracking-widest">Database Health</p>
+                <h2 class="font-headline-md text-on-surface text-[17px] font-bold mt-0.5">Platform Inventory</h2>
+            </div>
+            <div id="band-inventory-body" class="grid grid-cols-2 gap-2.5">
+                <div class="analytics-skeleton h-14 w-full rounded-lg"></div>
+                <div class="analytics-skeleton h-14 w-full rounded-lg"></div>
+                <div class="analytics-skeleton h-14 w-full rounded-lg"></div>
+                <div class="analytics-skeleton h-14 w-full rounded-lg"></div>
+            </div>
+            <div id="band-job-sources-body" class="flex flex-col gap-2"></div>
+        </article>
+
+        <article class="lg:col-span-2 border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col gap-4">
+            <div class="flex items-center justify-between gap-2">
+                <div>
+                    <p class="font-data-mono text-[11px] text-primary uppercase tracking-widest">Scraper Output</p>
+                    <h2 class="font-headline-md text-on-surface text-[17px] font-bold mt-0.5">Recent Tracked Jobs</h2>
+                </div>
+                <span id="recent-jobs-count" class="font-data-mono text-[11px] text-on-surface-variant tabular-nums"></span>
+            </div>
+            <div id="band-recent-jobs-body" class="overflow-x-auto">
+                <div class="analytics-skeleton h-32 w-full rounded-lg"></div>
+            </div>
+        </article>
+    </section>
+
     <!-- Shared Chart Tooltip -->
     <div id="analytics-tooltip"
          role="status"

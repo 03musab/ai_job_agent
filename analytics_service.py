@@ -330,6 +330,7 @@ def aggregate_core_section(
     outreach_engine: Engine,
     range_key: str,
     now_utc: Optional[datetime.datetime] = None,
+    mask_emails: bool = True,
 ) -> Dict[str, Any]:
     """Aggregate core database KPIs, timeseries, breakdowns, referrals, and ops queues."""
     now_utc = now_utc or datetime.datetime.now(datetime.timezone.utc)
@@ -346,6 +347,10 @@ def aggregate_core_section(
     leaderboard: List[Dict[str, Any]] = []
     verification_queue: List[Dict[str, Any]] = []
     recent_bugs: List[Dict[str, Any]] = []
+    users_directory: List[Dict[str, Any]] = []
+    job_sources: List[Dict[str, Any]] = []
+    recent_jobs: List[Dict[str, Any]] = []
+    inventory_counts: Dict[str, int] = {}
 
     users_t = _reflect_table(jobs_engine, "users")
     referrals_t = _reflect_table(jobs_engine, "user_referrals")
@@ -353,7 +358,13 @@ def aggregate_core_section(
     apps_t = _reflect_table(jobs_engine, "job_applications")
     companies_t = _reflect_table(jobs_engine, "companies")
     bugs_t = _reflect_table(jobs_engine, "bug_reports")
+    search_profiles_t = _reflect_table(jobs_engine, "search_profiles")
+    job_statuses_t = _reflect_table(jobs_engine, "user_job_statuses")
+    early_pro_t = _reflect_table(jobs_engine, "early_access_pro_emails")
     outreach_t = _reflect_table(outreach_engine, "outreach_logs")
+    contacts_t = _reflect_table(outreach_engine, "contacts")
+    global_contacts_t = _reflect_table(outreach_engine, "global_hiring_contacts")
+    campaigns_t = _reflect_table(outreach_engine, "campaigns")
 
     with jobs_engine.connect() as conn:
         # 1. Users KPIs + breakdowns + optional signups timeseries
@@ -630,22 +641,95 @@ def aggregate_core_section(
         else:
             kpis["open_bugs"] = {"value": None, "delta_pct": None, "reason": "bug_reports table does not exist"}
 
-    # 7. Outreach sent (in range, status = 'sent')
-    if outreach_t is not None and "sent_date" in outreach_t.c and "status" in outreach_t.c:
+        # 6b. Full Users Directory (ordered newest first, emails masked in UI JSON / unmasked in CSV)
+        if users_t is not None:
+            u_cols = set(users_t.c.keys())
+            dir_cols = [users_t.c.id, users_t.c.username]
+            for opt_col in ("email", "role", "account_status", "is_pro", "onboarding_completed", "google_sub", "referral_code", "created_at", "last_login_at"):
+                if opt_col in u_cols:
+                    dir_cols.append(users_t.c[opt_col])
+            for r in conn.execute(select(*dir_cols).order_by(desc(users_t.c.id)).limit(250)).mappings().all():
+                raw_email = str(r.get("email") or "")
+                g_sub = str(r.get("google_sub") or "").strip()
+                raw_pro = r.get("is_pro")
+                is_pro_flag = str(raw_pro).lower() in ("1", "true", "t") if raw_pro is not None else False
+                raw_onb = r.get("onboarding_completed")
+                onb_flag = str(raw_onb).lower() in ("1", "true", "t") if raw_onb is not None else True
+                users_directory.append({
+                    "id": int(r["id"]),
+                    "username": str(r["username"] or ""),
+                    "email": mask_email(raw_email) if mask_emails else raw_email,
+                    "role": str(r.get("role") or "seeker"),
+                    "auth_method": "google" if g_sub else "email_password",
+                    "account_status": str(r.get("account_status") or "active"),
+                    "is_pro": is_pro_flag,
+                    "onboarding_completed": onb_flag,
+                    "referral_code": str(r.get("referral_code") or ""),
+                    "created_at": str(r.get("created_at") or ""),
+                    "last_login_at": str(r.get("last_login_at") or ""),
+                })
+
+        # 6c. Job Sources & Recent Tracked Jobs
+        if jobs_t is not None:
+            j_cols_set = set(jobs_t.c.keys())
+            if "source" in j_cols_set:
+                src_expr = func.coalesce(func.nullif(func.trim(jobs_t.c.source), ""), "Unknown").label("src")
+                for srow in conn.execute(select(src_expr, func.count(jobs_t.c.id).label("cnt")).group_by(src_expr).order_by(desc("cnt"), asc(src_expr)).limit(8)).all():
+                    job_sources.append({"source": str(srow[0]), "count": int(srow[1] or 0)})
+            rj_cols = [jobs_t.c.id]
+            for opt_col in ("title", "company", "location", "source", "relevance_score", "found_date", "status"):
+                if opt_col in j_cols_set:
+                    rj_cols.append(jobs_t.c[opt_col])
+            for jr in conn.execute(select(*rj_cols).order_by(desc(jobs_t.c.id)).limit(12)).mappings().all():
+                rel = jr.get("relevance_score")
+                recent_jobs.append({
+                    "id": int(jr["id"]),
+                    "title": str(jr.get("title") or "Untitled role"),
+                    "company": str(jr.get("company") or "Unknown"),
+                    "location": str(jr.get("location") or ""),
+                    "source": str(jr.get("source") or "Unknown"),
+                    "relevance_score": round(float(rel), 1) if rel is not None else None,
+                    "found_date": str(jr.get("found_date") or ""),
+                    "status": str(jr.get("status") or "new"),
+                })
+
+        # 6d. Core Platform Inventory counts
+        for label_k, tbl_obj in (
+            ("search_profiles", search_profiles_t),
+            ("tracked_job_statuses", job_statuses_t),
+            ("early_access_pro_whitelist", early_pro_t),
+            ("companies", companies_t),
+            ("bug_reports", bugs_t),
+        ):
+            if tbl_obj is not None:
+                inventory_counts[label_k] = int(conn.execute(select(func.count(tbl_obj.c.id))).scalar() or 0)
+
+    # 7. Outreach sent (in range, status = 'sent') + Outreach Inventory counts
+    if any(t is not None for t in (outreach_t, contacts_t, global_contacts_t, campaigns_t)):
         with outreach_engine.connect() as oconn:
-            sent_cond = func.lower(func.coalesce(outreach_t.c.status, "")) == "sent"
-            cur_o_cond = and_(sent_cond, _in_range_filter(outreach_t.c.sent_date, start_utc, end_utc, o_dialect))
-            o_cols = [func.sum(case((cur_o_cond, 1), else_=0)).label("cur_sent")]
-            if prev_start is not None and prev_end is not None:
-                prev_o_cond = and_(sent_cond, _in_prev_range_filter(outreach_t.c.sent_date, prev_start, prev_end, o_dialect))
-                o_cols.append(func.sum(case((prev_o_cond, 1), else_=0)).label("prev_sent"))
-            o_row = oconn.execute(select(*o_cols)).mappings().one()
-            cur_sent = int(o_row["cur_sent"] or 0)
-            prev_sent = int(o_row["prev_sent"] or 0) if prev_start is not None else None
-            kpis["outreach_sent"] = {
-                "value": cur_sent,
-                "delta_pct": compute_delta_pct(cur_sent, prev_sent, range_key),
-            }
+            for label_k, tbl_obj in (
+                ("outreach_contacts", contacts_t),
+                ("global_hiring_contacts", global_contacts_t),
+                ("outreach_campaigns", campaigns_t),
+            ):
+                if tbl_obj is not None:
+                    inventory_counts[label_k] = int(oconn.execute(select(func.count(tbl_obj.c.id))).scalar() or 0)
+            if outreach_t is not None and "sent_date" in outreach_t.c and "status" in outreach_t.c:
+                sent_cond = func.lower(func.coalesce(outreach_t.c.status, "")) == "sent"
+                cur_o_cond = and_(sent_cond, _in_range_filter(outreach_t.c.sent_date, start_utc, end_utc, o_dialect))
+                o_cols = [func.sum(case((cur_o_cond, 1), else_=0)).label("cur_sent")]
+                if prev_start is not None and prev_end is not None:
+                    prev_o_cond = and_(sent_cond, _in_prev_range_filter(outreach_t.c.sent_date, prev_start, prev_end, o_dialect))
+                    o_cols.append(func.sum(case((prev_o_cond, 1), else_=0)).label("prev_sent"))
+                o_row = oconn.execute(select(*o_cols)).mappings().one()
+                cur_sent = int(o_row["cur_sent"] or 0)
+                prev_sent = int(o_row["prev_sent"] or 0) if prev_start is not None else None
+                kpis["outreach_sent"] = {
+                    "value": cur_sent,
+                    "delta_pct": compute_delta_pct(cur_sent, prev_sent, range_key),
+                }
+            else:
+                kpis["outreach_sent"] = {"value": None, "delta_pct": None, "reason": "outreach_logs table or sent_date/status column missing"}
     else:
         kpis["outreach_sent"] = {"value": None, "delta_pct": None, "reason": "outreach_logs table or sent_date/status column missing"}
 
@@ -661,6 +745,14 @@ def aggregate_core_section(
         "ops": {
             "verification_queue": verification_queue,
             "bugs": recent_bugs,
+        },
+        "directory": {
+            "users": users_directory,
+        },
+        "inventory": {
+            "counts": inventory_counts,
+            "job_sources": job_sources,
+            "recent_jobs": recent_jobs,
         },
         "null_reasons": null_reasons,
     }
@@ -826,8 +918,10 @@ def aggregate_social_section(
     reddit_emailed_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """
-    Read real social/Reddit pipeline state from existing local config files if present.
-    Returns `{"status": "not_connected", "items": []}` when no config exists (no placeholders).
+    Read real social/Reddit pipeline state from:
+    1. Live Meta Graph API (Instagram / Threads) when IG_ACCESS_TOKEN+IG_USER_ID or THREADS_ACCESS_TOKEN are set.
+    2. Local n8n schedule & Reddit radar tracking files if present.
+    Returns `{"status": "not_connected", "items": []}` when neither exists (no placeholders).
     """
     repo_root = Path(__file__).resolve().parent
     sched_file = schedule_path or (repo_root / "marketing" / "n8n" / "schedule_week1.json")
@@ -836,6 +930,48 @@ def aggregate_social_section(
     items: List[Dict[str, Any]] = []
     connected = False
 
+    # 1. Live Instagram Graph API if configured in env
+    ig_token = (os.environ.get("IG_ACCESS_TOKEN") or "").strip()
+    ig_uid = (os.environ.get("IG_USER_ID") or "").strip()
+    if ig_token and ig_uid:
+        try:
+            url = f"https://graph.facebook.com/v21.0/{ig_uid}?fields=username,followers_count,media_count&access_token={ig_token}"
+            with urllib.request.urlopen(url, timeout=3.0) as resp:
+                if resp.status == 200:
+                    ig_data = json.loads(resp.read().decode("utf-8"))
+                    followers = int(ig_data.get("followers_count") or 0)
+                    media_n = int(ig_data.get("media_count") or 0)
+                    uname = str(ig_data.get("username") or "aijobsnap")
+                    connected = True
+                    items.append({
+                        "channel": f"instagram (@{uname})",
+                        "published": media_n,
+                        "scheduled": 0,
+                        "detail": f"{followers} followers · {media_n} posts live",
+                    })
+        except Exception as exc:
+            logger.info("Live IG social fetch skipped: %s", exc)
+
+    # 2. Live Threads API if configured in env
+    th_token = (os.environ.get("THREADS_ACCESS_TOKEN") or "").strip()
+    if th_token:
+        try:
+            url = f"https://graph.threads.net/v1.0/me/threads?fields=id,timestamp&limit=25&access_token={th_token}"
+            with urllib.request.urlopen(url, timeout=3.0) as resp:
+                if resp.status == 200:
+                    th_data = json.loads(resp.read().decode("utf-8"))
+                    posts = th_data.get("data") or []
+                    connected = True
+                    items.append({
+                        "channel": "threads",
+                        "published": len(posts),
+                        "scheduled": 0,
+                        "detail": f"{len(posts)} recent posts live",
+                    })
+        except Exception as exc:
+            logger.info("Live Threads social fetch skipped: %s", exc)
+
+    # 3. Local schedule & Reddit files (when running locally)
     if sched_file.is_file():
         try:
             data = json.loads(sched_file.read_text(encoding="utf-8"))
@@ -936,12 +1072,20 @@ def get_analytics_payload(
 
     try:
         if "core" in clean_sections:
-            core = aggregate_core_section(jobs_engine, outreach_engine, clean_range, now_utc=now)
+            core = aggregate_core_section(
+                jobs_engine,
+                outreach_engine,
+                clean_range,
+                now_utc=now,
+                mask_emails=mask_emails,
+            )
             payload["kpis"].update(core["kpis"])
             payload["timeseries"].update(core["timeseries"])
             payload["breakdowns"] = core["breakdowns"]
             payload["referrals"] = core["referrals"]
             payload["ops"] = core["ops"]
+            payload["directory"] = core["directory"]
+            payload["inventory"] = core["inventory"]
 
         if "ats" in clean_sections:
             ats = aggregate_ats_section(
@@ -1012,6 +1156,22 @@ def build_analytics_csv(payload: Dict[str, Any]) -> str:
             sanitize_csv_cell(row.get("count")),
             sanitize_csv_cell(row.get("progress")),
             "",
+        ])
+
+    writer.writerow([])
+    writer.writerow(["USERS_DIRECTORY", "USERNAME", "EMAIL", "ROLE", "AUTH", "STATUS", "IS_PRO", "REFERRAL_CODE", "CREATED_AT", "LAST_LOGIN_AT"])
+    for u in (payload.get("directory") or {}).get("users", []):
+        writer.writerow([
+            "USER",
+            sanitize_csv_cell(u.get("username")),
+            sanitize_csv_cell(u.get("email")),
+            sanitize_csv_cell(u.get("role")),
+            sanitize_csv_cell(u.get("auth_method")),
+            sanitize_csv_cell(u.get("account_status")),
+            sanitize_csv_cell(u.get("is_pro")),
+            sanitize_csv_cell(u.get("referral_code")),
+            sanitize_csv_cell(u.get("created_at")),
+            sanitize_csv_cell(u.get("last_login_at")),
         ])
 
     writer.writerow([])

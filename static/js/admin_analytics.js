@@ -101,6 +101,8 @@
             setListSkeleton("band-referrals-body", 3);
             setListSkeleton("band-verifications-body", 2);
             setListSkeleton("band-bugs-body", 2);
+            setListSkeleton("band-users-body", 3);
+            setListSkeleton("band-recent-jobs-body", 3);
         } else if (section === "ats") {
             const el = document.getElementById("kpi-ats-leads");
             if (el) {
@@ -209,6 +211,8 @@
         renderReferrals(data.referrals?.leaderboard || []);
         renderVerifications(data.ops?.verification_queue || []);
         renderBugs(data.ops?.bugs || []);
+        renderUsersDirectory(data.directory?.users || []);
+        renderInventoryAndJobs(data.inventory || {});
         updateUpdatedStamp(data.generated_at);
     }
 
@@ -390,6 +394,178 @@
                 </div>`
             )
             .join("");
+    }
+
+    function renderUsersDirectory(allUsers) {
+        const body = document.getElementById("band-users-body");
+        const countEl = document.getElementById("users-dir-count");
+        const searchEl = document.getElementById("users-dir-search");
+        const filterEl = document.getElementById("users-dir-filter");
+        if (!body) return;
+
+        const q = (searchEl?.value || "").trim().toLowerCase();
+        const mode = filterEl?.value || "all";
+
+        const filtered = allUsers.filter((u) => {
+            if (mode === "pro" && !u.is_pro) return false;
+            if (mode === "pending" && (u.account_status || "").toLowerCase() === "active") return false;
+            if (mode === "recruiter" && (u.role || "").toLowerCase() !== "recruiter") return false;
+            if (mode === "google" && u.auth_method !== "google") return false;
+            if (q) {
+                const hay = `${u.username} ${u.email} ${u.role} ${u.referral_code}`.toLowerCase();
+                if (!hay.includes(q)) return false;
+            }
+            return true;
+        });
+
+        if (countEl) {
+            countEl.textContent = `(${filtered.length} of ${allUsers.length})`;
+        }
+
+        if (!filtered.length) {
+            body.innerHTML = `<p class="rounded-lg border border-dashed border-outline-variant p-4 text-center font-body-sm text-[12px] text-on-surface-variant">No users match the current filter.</p>`;
+            return;
+        }
+
+        const rowsHtml = filtered
+            .map((u) => {
+                const isActive = (u.account_status || "active").toLowerCase() === "active";
+                const statusBadge = isActive
+                    ? `<span class="rounded-full bg-primary/15 text-primary border border-primary/35 px-2 py-0.5 font-data-mono text-[11px]">Active</span>`
+                    : `<span class="rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35 px-2 py-0.5 font-data-mono text-[11px]">Pending</span>`;
+                const proBadge = u.is_pro
+                    ? `<span class="rounded-full bg-primary/15 text-primary border border-primary/35 px-2 py-0.5 font-data-mono text-[11px] font-bold">PRO</span>`
+                    : `<span class="font-data-mono text-[11px] text-on-surface-variant">Free</span>`;
+                const authBadge =
+                    u.auth_method === "google"
+                        ? `<span class="rounded-full bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/35 px-2 py-0.5 font-data-mono text-[11px]">Google</span>`
+                        : `<span class="font-data-mono text-[11px] text-on-surface-variant">Email</span>`;
+                const joined = u.created_at ? esc(u.created_at.slice(0, 10)) : "—";
+                const lastSeen = u.last_login_at ? esc(u.last_login_at.slice(0, 10)) : "—";
+                return `
+                    <tr class="border-b border-outline-variant/60 last:border-0">
+                        <td class="px-3 py-2.5 font-body-sm text-[13px] font-semibold text-on-surface whitespace-nowrap">@${esc(u.username)}</td>
+                        <td class="px-3 py-2.5 font-data-mono text-[11px] text-on-surface-variant whitespace-nowrap">${esc(u.email)}</td>
+                        <td class="px-3 py-2.5 font-data-mono text-[11px] text-on-surface capitalize whitespace-nowrap">${esc(u.role)}</td>
+                        <td class="px-3 py-2.5 whitespace-nowrap">${authBadge}</td>
+                        <td class="px-3 py-2.5 whitespace-nowrap">${statusBadge}</td>
+                        <td class="px-3 py-2.5 whitespace-nowrap">${proBadge}</td>
+                        <td class="px-3 py-2.5 font-data-mono text-[11px] text-on-surface-variant whitespace-nowrap">${esc(u.referral_code || "—")}</td>
+                        <td class="px-3 py-2.5 font-data-mono text-[11px] tabular-nums text-on-surface-variant whitespace-nowrap">${joined}</td>
+                        <td class="px-3 py-2.5 font-data-mono text-[11px] tabular-nums text-on-surface-variant whitespace-nowrap">${lastSeen}</td>
+                    </tr>`;
+            })
+            .join("");
+
+        body.innerHTML = `
+            <table class="w-full min-w-[780px] text-left">
+                <thead>
+                    <tr class="border-b border-outline-variant text-on-surface-variant font-data-mono text-[11px] uppercase tracking-wider">
+                        <th scope="col" class="px-3 py-2 font-medium">User</th>
+                        <th scope="col" class="px-3 py-2 font-medium">Email</th>
+                        <th scope="col" class="px-3 py-2 font-medium">Role</th>
+                        <th scope="col" class="px-3 py-2 font-medium">Auth</th>
+                        <th scope="col" class="px-3 py-2 font-medium">Status</th>
+                        <th scope="col" class="px-3 py-2 font-medium">Plan</th>
+                        <th scope="col" class="px-3 py-2 font-medium">Ref Code</th>
+                        <th scope="col" class="px-3 py-2 font-medium">Joined</th>
+                        <th scope="col" class="px-3 py-2 font-medium">Last Active</th>
+                    </tr>
+                </thead>
+                <tbody class="bg-surface-container-lowest">${rowsHtml}</tbody>
+            </table>
+        `;
+    }
+
+    function renderInventoryAndJobs(inv) {
+        const invBody = document.getElementById("band-inventory-body");
+        const srcBody = document.getElementById("band-job-sources-body");
+        const jobsBody = document.getElementById("band-recent-jobs-body");
+        const jobsCountEl = document.getElementById("recent-jobs-count");
+
+        const counts = inv.counts || {};
+        const labels = [
+            ["search_profiles", "Search Profiles"],
+            ["tracked_job_statuses", "Job Statuses"],
+            ["global_hiring_contacts", "Hiring Contacts"],
+            ["outreach_contacts", "User Contacts"],
+            ["outreach_campaigns", "Campaigns"],
+            ["early_access_pro_whitelist", "Pro Whitelist"],
+            ["companies", "Companies"],
+            ["bug_reports", "Bug Reports"],
+        ];
+
+        if (invBody) {
+            const chips = labels
+                .filter(([k]) => counts[k] !== undefined)
+                .map(
+                    ([k, lbl]) => `
+                    <div class="rounded-lg border border-outline-variant bg-surface-container-lowest px-3 py-2">
+                        <p class="font-data-mono text-[11px] text-on-surface-variant truncate">${esc(lbl)}</p>
+                        <p class="font-data-mono text-[18px] font-bold tabular-nums text-on-surface mt-0.5">${fmtNum(counts[k])}</p>
+                    </div>`
+                )
+                .join("");
+            invBody.innerHTML = chips || `<p class="col-span-2 font-body-sm text-[12px] text-on-surface-variant">No inventory metrics available.</p>`;
+        }
+
+        if (srcBody) {
+            const sources = inv.job_sources || [];
+            if (sources.length) {
+                srcBody.innerHTML =
+                    `<p class="font-data-mono text-[11px] uppercase tracking-wider text-on-surface-variant pt-1">Top Job Sources</p>` +
+                    `<div class="flex flex-wrap gap-1.5">` +
+                    sources
+                        .map(
+                            (s) =>
+                                `<span class="inline-flex items-center gap-1.5 rounded-full border border-outline-variant bg-surface-container-lowest px-2.5 py-1 font-data-mono text-[11px] text-on-surface"><span>${esc(s.source)}</span><strong class="text-primary tabular-nums">${fmtNum(s.count)}</strong></span>`
+                        )
+                        .join("") +
+                    `</div>`;
+            } else {
+                srcBody.innerHTML = "";
+            }
+        }
+
+        if (jobsBody) {
+            const jobs = inv.recent_jobs || [];
+            if (jobsCountEl) jobsCountEl.textContent = jobs.length ? `Showing latest ${jobs.length}` : "";
+            if (!jobs.length) {
+                jobsBody.innerHTML = `<p class="rounded-lg border border-dashed border-outline-variant p-4 text-center font-body-sm text-[12px] text-on-surface-variant">No tracked jobs yet.</p>`;
+                return;
+            }
+            const jRows = jobs
+                .map((j) => {
+                    const scoreCell =
+                        j.relevance_score !== null && j.relevance_score !== undefined
+                            ? `<span class="rounded-full bg-primary/15 text-primary border border-primary/35 px-2 py-0.5 font-data-mono text-[11px] font-bold tabular-nums">${esc(j.relevance_score)}%</span>`
+                            : `<span class="font-data-mono text-[11px] text-on-surface-variant">—</span>`;
+                    return `
+                        <tr class="border-b border-outline-variant/60 last:border-0">
+                            <td class="px-3 py-2 font-body-sm text-[12.5px] font-semibold text-on-surface max-w-[240px] truncate">${esc(j.title)}</td>
+                            <td class="px-3 py-2 font-body-sm text-[12px] text-on-surface-variant max-w-[160px] truncate">${esc(j.company)}</td>
+                            <td class="px-3 py-2 font-data-mono text-[11px] text-on-surface-variant whitespace-nowrap">${esc(j.source)}</td>
+                            <td class="px-3 py-2 whitespace-nowrap">${scoreCell}</td>
+                            <td class="px-3 py-2 font-data-mono text-[11px] tabular-nums text-on-surface-variant whitespace-nowrap">${esc((j.found_date || "—").slice(0, 10))}</td>
+                        </tr>`;
+                })
+                .join("");
+
+            jobsBody.innerHTML = `
+                <table class="w-full min-w-[580px] text-left">
+                    <thead>
+                        <tr class="border-b border-outline-variant text-on-surface-variant font-data-mono text-[11px] uppercase tracking-wider">
+                            <th scope="col" class="px-3 py-2 font-medium">Role</th>
+                            <th scope="col" class="px-3 py-2 font-medium">Company</th>
+                            <th scope="col" class="px-3 py-2 font-medium">Source</th>
+                            <th scope="col" class="px-3 py-2 font-medium">Fit</th>
+                            <th scope="col" class="px-3 py-2 font-medium">Found</th>
+                        </tr>
+                    </thead>
+                    <tbody class="bg-surface-container-lowest">${jRows}</tbody>
+                </table>
+            `;
+        }
     }
 
     function renderTimeseriesChart() {
@@ -621,6 +797,8 @@
                 renderBandError("band-referrals-body", "core", `Failed to load referrals${detail}.`);
                 renderBandError("band-verifications-body", "core", `Failed to load verification queue${detail}.`);
                 renderBandError("band-bugs-body", "core", `Failed to load bug reports${detail}.`);
+                renderBandError("band-users-body", "core", `Failed to load users directory${detail}.`);
+                renderBandError("band-recent-jobs-body", "core", `Failed to load recent jobs${detail}.`);
             } else if (section === "ats") {
                 setMetricText(document.getElementById("kpi-ats-leads"), null, "", "Failed to fetch ATS metrics");
                 setMetricText(document.getElementById("kpi-ats-avg"), null, "", "Failed to fetch ATS metrics");
@@ -704,6 +882,16 @@
     const refreshBtn = document.getElementById("analytics-refresh-btn");
     if (refreshBtn) {
         refreshBtn.addEventListener("click", () => loadAll(true));
+    }
+
+    // Users Directory search/filter controls
+    const usersSearchEl = document.getElementById("users-dir-search");
+    const usersFilterEl = document.getElementById("users-dir-filter");
+    if (usersSearchEl) {
+        usersSearchEl.addEventListener("input", () => renderUsersDirectory(state.coreData?.directory?.users || []));
+    }
+    if (usersFilterEl) {
+        usersFilterEl.addEventListener("change", () => renderUsersDirectory(state.coreData?.directory?.users || []));
     }
 
     // Delegated per-band Retry buttons

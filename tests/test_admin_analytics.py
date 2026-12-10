@@ -444,10 +444,17 @@ def test_admin_analytics_routes_auth_403_and_csv_headers(tmp_path, monkeypatch):
     assert body["range"] == "7d"
     assert body["kpis"]["total_users"]["value"] == 2
     assert body["kpis"]["pro_members"]["value"] == 1
+    assert body["kpis"]["new_users"]["value"] == 2
+    assert body["kpis"]["active_users"]["value"] >= 1
+    assert body["kpis"]["open_bugs"]["value"] == 0
+    assert len(body["directory"]["users"]) == 2
+    assert any(u["email"].endswith("***@jobsnap.me") or "***@jobsnap.me" in u["email"] for u in body["directory"]["users"])
+    assert "counts" in body["inventory"]
 
     csv_resp = client.get("/api/admin/analytics?range=30d&format=csv")
     assert csv_resp.status_code == 200
     assert "text/csv" in csv_resp.content_type
+    assert b"boss@jobsnap.me" in csv_resp.data
     today_ymd = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d")
     assert f'filename="jobsnap-analytics-30d-{today_ymd}.csv"' in csv_resp.headers.get("Content-Disposition", "")
 
