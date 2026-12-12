@@ -36,7 +36,7 @@
             <div id="template-list" class="divide-y divide-outline-variant/40 overflow-y-auto max-h-[500px]">
                 {% for template in templates %}
                 <div class="template-item p-3 hover:bg-surface-container-high transition-colors cursor-pointer flex items-center justify-between"
-                     data-template='{{ template | tojson | safe }}'>
+                     data-template="{{ template | tojson | forceescape }}">
                     <div class="min-w-0 flex-1 mr-2">
                         <div class="font-semibold text-on-surface text-[13px] truncate">{{ template.template_name }}</div>
                         <div class="font-data-mono text-[10px] text-on-surface-variant truncate">{{ template.subject or 'No subject' }}</div>

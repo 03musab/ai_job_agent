@@ -15291,17 +15291,23 @@ def api_export_recruiter_applications(recruiter_id):
             'Candidate Cover Note'
         ])
         
+        def _safe_csv_val(val):
+            s = '' if val is None else str(val)
+            if s and s[0] in ('=', '+', '-', '@', '\t', '\r'):
+                return "'" + s
+            return s
+
         for a in apps:
             writer.writerow([
-                a.get('id', ''),
-                a.get('applicant_name', ''),
-                a.get('applicant_email', ''),
-                a.get('job_title', ''),
-                a.get('job_company', ''),
+                _safe_csv_val(a.get('id', '')),
+                _safe_csv_val(a.get('applicant_name', '')),
+                _safe_csv_val(a.get('applicant_email', '')),
+                _safe_csv_val(a.get('job_title', '')),
+                _safe_csv_val(a.get('job_company', '')),
                 round(a.get('ai_match_score', 0) or 0),
-                (a.get('status', '') or 'applied').upper(),
-                a.get('applied_date', ''),
-                (a.get('notes', '') or '').replace('\n', ' ')
+                _safe_csv_val((a.get('status', '') or 'applied').upper()),
+                _safe_csv_val(a.get('applied_date', '')),
+                _safe_csv_val((a.get('notes', '') or '').replace('\n', ' '))
             ])
             
         today_str = datetime.date.today().isoformat()
@@ -16013,15 +16019,9 @@ def upload_company_logo(recruiter_id):
         if not file or file.filename == '':
             return jsonify({'success': False, 'message': 'No logo file selected.'}), 400
 
-        ext = file.filename.rsplit('.', 1)[-1].lower() if '.' in file.filename else ''
-        if ext not in ALLOWED_LOGO_EXTENSIONS:
-            return jsonify({'success': False, 'message': f'Invalid file type. Allowed: {", ".join(ALLOWED_LOGO_EXTENSIONS)}'}), 400
-
-        file.seek(0, 2)
-        size = file.tell()
-        file.seek(0)
-        if size > MAX_LOGO_SIZE:
-            return jsonify({'success': False, 'message': 'Logo file must be under 5MB.'}), 400
+        ok_img, ext, err_msg = _validate_uploaded_image(file, MAX_LOGO_SIZE)
+        if not ok_img:
+            return jsonify({'success': False, 'message': err_msg}), 400
 
         db = JobDatabase()
         existing_company = db.get_company_by_recruiter(recruiter_id)
@@ -16060,7 +16060,7 @@ def delete_company_logo(recruiter_id):
             return jsonify({'success': False, 'message': 'Company profile not found.'}), 404
 
         old_logo = existing_company.get('logo')
-        if old_logo and os.path.exists(old_logo):
+        if old_logo and _is_path_within_dir(old_logo, COMPANY_LOGO_FOLDER) and os.path.exists(old_logo):
             try:
                 os.remove(old_logo)
             except OSError as e:
