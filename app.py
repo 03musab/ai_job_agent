@@ -2073,6 +2073,30 @@ class JobDatabase:
             except Exception:
                 pass
 
+        # --- Performance Indexes (SQLite + PostgreSQL compatible) ---
+        _perf_indexes = (
+            "CREATE INDEX IF NOT EXISTS idx_jobs_user_found ON jobs (user_id, found_date DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_jobs_user_score ON jobs (user_id, relevance_score DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_jobs_user_status ON jobs (user_id, status)",
+            "CREATE INDEX IF NOT EXISTS idx_jobs_user_hash ON jobs (user_id, job_hash)",
+            "CREATE INDEX IF NOT EXISTS idx_jobs_recruiter ON jobs (posted_by_recruiter_id)",
+            "CREATE INDEX IF NOT EXISTS idx_job_apps_job_id ON job_applications (job_id)",
+            "CREATE INDEX IF NOT EXISTS idx_job_apps_applicant ON job_applications (applicant_user_id)",
+            "CREATE INDEX IF NOT EXISTS idx_user_reminders_active ON user_reminders (user_id, is_completed, remind_at)",
+            "CREATE INDEX IF NOT EXISTS idx_recruiter_notifs_unread ON recruiter_notifications (recruiter_id, is_read, created_at)",
+            "CREATE INDEX IF NOT EXISTS idx_user_referrals_referrer ON user_referrals (referrer_user_id)",
+            "CREATE INDEX IF NOT EXISTS idx_user_job_statuses_job ON user_job_statuses (job_id)",
+        )
+        for _idx_sql in _perf_indexes:
+            try:
+                cursor.execute(_idx_sql)
+            except Exception as _idx_err:
+                logger.debug(f"Index creation skipped ({_idx_sql}): {_idx_err}")
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+
         conn.commit()
         conn.close()
         logger.debug("Database schema check/update complete.")
@@ -5183,6 +5207,19 @@ class OutreachDatabase:
             )
         ''')
 
+        for _idx_sql in (
+            "CREATE INDEX IF NOT EXISTS idx_outreach_logs_campaign_status ON outreach_logs (campaign_id, status)",
+            "CREATE INDEX IF NOT EXISTS idx_campaigns_user_date ON campaigns (user_id, created_date DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_contacts_user_id ON contacts (user_id)",
+        ):
+            try:
+                cursor.execute(_idx_sql)
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+
         conn.commit()
         conn.close()
         logger.debug("Outreach database schema check/update complete.")
@@ -5536,23 +5573,27 @@ class OutreachDatabase:
             cursor.execute("SELECT * FROM campaigns WHERE user_id = ? ORDER BY created_date DESC", (user_id,))
             campaigns = [dict(row) for row in cursor.fetchall()]
 
+            counts_by_campaign: Dict[int, Dict[str, int]] = {}
+            if campaigns:
+                campaign_ids = [c['id'] for c in campaigns]
+                placeholders = ','.join('?' for _ in campaign_ids)
+                cursor.execute(
+                    f"SELECT campaign_id, status, COUNT(*) FROM outreach_logs WHERE campaign_id IN ({placeholders}) GROUP BY campaign_id, status",  # nosec B608
+                    tuple(campaign_ids),
+                )
+                for cid, status, count in cursor.fetchall():
+                    bucket = counts_by_campaign.setdefault(cid, {'sent': 0, 'opened': 0, 'replied': 0, 'ghosted': 0})
+                    if status in bucket:
+                        bucket[status] = count
+
             for campaign in campaigns:
-                cursor.execute("SELECT status, COUNT(*) FROM outreach_logs WHERE campaign_id = ? GROUP BY status", (campaign['id'],))
-                status_counts_raw = cursor.fetchall()
-                
-                status_counts = {
-                    'sent': 0,
-                    'opened': 0,
-                    'replied': 0,
-                    'ghosted': 0
-                }
-                for status, count in status_counts_raw:
-                    if status in status_counts:
-                        status_counts[status] = count
-                
+                status_counts = counts_by_campaign.get(
+                    campaign['id'],
+                    {'sent': 0, 'opened': 0, 'replied': 0, 'ghosted': 0},
+                )
                 total_sent = sum(status_counts.values())
                 total_replied = status_counts.get('replied', 0)
-                
+
                 campaign['analytics'] = {
                     'total_sent': total_sent,
                     'replied_count': total_replied,
