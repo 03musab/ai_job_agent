@@ -267,7 +267,7 @@
                                         @mouseenter="popoverOpen = true"
                                         @mouseleave="popoverOpen = false"
                                         class="font-data-mono text-[10px] px-2 py-0.5 rounded-md border border-primary/30 bg-primary/15 text-primary hover:bg-primary/25 transition-colors font-bold cursor-pointer">
-                                        <span x-text="showAllStrong ? 'Show Less' : '+' + (analysis.strong_skills.length - 4) + ' more'"></span>
+                                        <span x-text="showAllStrong ? 'Show Less' : '+' + Math.max(0, (analysis?.strong_skills?.length || 0) - 4) + ' more'"></span>
                                     </button>
 
                                     <!-- Popover Preview -->
