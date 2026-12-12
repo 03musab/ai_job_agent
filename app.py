@@ -265,6 +265,46 @@ def normalize_for_hash(text: str) -> str:
         return ''
     return re.sub(r'\s+', ' ', text.strip().lower())
 
+
+_COMPANY_SUFFIX_RE = re.compile(
+    r'(?:,?\s+(?:private\s+limited|pvt\.?\s*ltd\.?|limited|ltd\.?|incorporated|inc\.?|'
+    r'l\.?l\.?c\.?|l\.?l\.?p\.?|corporation|corp\.?|technologies|technology|internet|'
+    r'solutions|software|systems|india))+$',
+    re.IGNORECASE,
+)
+
+
+def canonical_job_hash_parts(title: str, company: str, location: str) -> Tuple[str, str, str]:
+    """Canonicalize (title, company, location) for cross-board duplicate detection.
+
+    Strips punctuation variants in titles (e.g. 'Full-Stack' vs 'Full Stack',
+    '(Backend)' vs '- Backend'), removes corporate legal/generic suffixes from
+    company names, and collapses city aliases ('Bangalore'/'BLR' -> 'bengaluru',
+    'Remote - US' -> 'remote').
+    """
+    t = re.sub(r'[-–—/(),:|]+', ' ', (title or '').lower())
+    t = re.sub(r'\s+', ' ', t).strip()
+
+    c = re.sub(r'[.,]+', ' ', (company or '').lower())
+    c = re.sub(r'\s+', ' ', c).strip()
+    while c:
+        stripped = _COMPANY_SUFFIX_RE.sub('', c).strip()
+        if not stripped or stripped == c:
+            break
+        c = stripped
+
+    loc_raw = (location or '').strip().lower()
+    if any(tok in loc_raw for tok in ('remote', 'work from home', 'wfh')):
+        loc = 'remote'
+    else:
+        primary_loc = re.split(r'[,|/\-–—]+', loc_raw)[0].strip() if loc_raw else ''
+        if primary_loc and 'EnhancedJobScraper' in globals():
+            loc = EnhancedJobScraper._normalize_city_name(primary_loc).lower()
+        else:
+            loc = primary_loc
+
+    return (t, c, loc)
+
 # --- Celery Configuration ---
 def make_celery(app):
     """Create and configure Celery instance."""
@@ -5542,6 +5582,20 @@ class EnhancedJobScraper:
         self.scan_mode = scan_mode
         self.db = JobDatabase()
         self.custom_scores = self.db.get_custom_scores(self.user_id)
+        self.user_skills: set = set()
+        try:
+            user_details = self.db.get_user_details(self.user_id) if self.user_id else None
+            if user_details and user_details.get('resume_parsed_data'):
+                parsed_resume = json.loads(user_details['resume_parsed_data'])
+                for field in ('skills', 'technical_skills', 'tools'):
+                    vals = parsed_resume.get(field) or []
+                    if isinstance(vals, str):
+                        vals = [v.strip() for v in vals.split(',') if v.strip()]
+                    for v in vals:
+                        if isinstance(v, str) and v.strip():
+                            self.user_skills.add(v.strip().lower())
+        except Exception:
+            self.user_skills = set()
         self.session = None  # Avoid shared Session across threads
         self._thread_local = threading.local()
         self.existing_hashes: set = set()
@@ -6042,43 +6096,144 @@ class EnhancedJobScraper:
                 return float(val)
         return default
 
+    _TITLE_STOPWORDS = frozenset({
+        'a', 'an', 'the', 'and', 'or', 'of', 'in', 'for', 'to', 'at', 'by', 'on', 'with',
+        'as', 'is', 'be', 'from', 'it', 'us', 'uk', 'remote', 'hybrid', 'onsite', 'work',
+        'full', 'time', 'part', 'contract', 'role', 'position', 'job', 'opening', 'hiring',
+    })
+
+    @staticmethod
+    def _term_in_text(term: str, text: str) -> bool:
+        """Boundary-aware match so 'java' never matches 'javascript' and 'go' never matches 'google'."""
+        if not term or not text:
+            return False
+        t = term.strip().lower()
+        if not t:
+            return False
+        left = r'\b' if t[0].isalnum() else r'(?<!\w)'
+        right = r'\b' if t[-1].isalnum() else r'(?!\w)'
+        return re.search(rf'{left}{re.escape(t)}{right}', text) is not None
+
+    @staticmethod
+    def _as_lowercase_list(val) -> List[str]:
+        """Accept either a list of strings or a comma-separated string and return normalized items."""
+        if not val:
+            return []
+        if isinstance(val, str):
+            return [s.strip().lower() for s in val.split(',') if s.strip()]
+        return [str(s).strip().lower() for s in val if str(s).strip()]
+
+    @staticmethod
+    def _parse_posted_days_ago(posted_date_str: Optional[str]) -> Optional[int]:
+        """Parse common job-board date formats into age in days (None if unknown)."""
+        raw = (posted_date_str or '').strip().lower()
+        if not raw or raw in ('n/a', 'na', 'unknown', 'none'):
+            return None
+        if any(k in raw for k in ('just posted', 'today', 'just now', 'moments ago', 'active today')):
+            return 0
+        if 'yesterday' in raw:
+            return 1
+        m = re.search(r'(\d+)\s*\+?\s*(h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks|mo|mos|month|months|y|yr|yrs|year|years)\b', raw)
+        if m:
+            num = int(m.group(1))
+            unit = m.group(2)
+            if unit.startswith('h'):
+                return 0
+            if unit.startswith('d'):
+                return num
+            if unit.startswith('w'):
+                return num * 7
+            if unit.startswith('m'):
+                return num * 30
+            if unit.startswith('y'):
+                return num * 365
+        for fmt in ('%Y-%m-%d', '%Y-%m-%dT%H:%M:%S', '%d-%m-%Y', '%Y/%m/%d'):
+            try:
+                parsed_dt = datetime.datetime.strptime(raw[:len(fmt) + 2].strip(), fmt)
+                return max(0, (datetime.datetime.now() - parsed_dt).days)
+            except ValueError:
+                continue
+        try:
+            parsed_iso = datetime.datetime.fromisoformat(raw.replace('z', '+00:00'))
+            now_dt = datetime.datetime.now(parsed_iso.tzinfo) if parsed_iso.tzinfo else datetime.datetime.now()
+            return max(0, (now_dt - parsed_iso).days)
+        except ValueError:
+            return None
+
     def _calculate_relevance_score(self, job: Job) -> float:
         """
-        Calculates a relevance score for a job (0-100) based on search terms,
-        extracted keywords, experience level, and user-defined custom scores.
+        Calculates a relevance score for a job (0-100) based on boundary-aware
+        search terms, user-relevant skills/tools, experience alignment,
+        location/type fit, and recency/staleness decay.
         """
         score = 0.0
-        job_title_lower = job.title.lower()
-        job_description_lower = job.description.lower()
+        job_title_lower = (job.title or '').lower()
+        job_description_lower = (job.description or '').lower()
+        job_skills = self._as_lowercase_list(job.skills)
+        job_tools = self._as_lowercase_list(job.extracted_tools)
+        job_soft = self._as_lowercase_list(job.extracted_soft_skills)
+        job_skill_set = set(job_skills) | set(job_tools)
 
-        # 1. Search Terms (Max: 40 points)
+        # Build target skill vocabulary from user's resume + search terms
+        target_skills = set(s.lower().strip() for s in getattr(self, 'user_skills', set()) if s and s.strip())
+        for term in self.search_terms:
+            tl = term.lower().strip()
+            if tl:
+                target_skills.add(tl)
+                for tok in re.findall(r'[a-z0-9+#.]+', tl):
+                    if len(tok) >= 2 and tok not in self._TITLE_STOPWORDS:
+                        target_skills.add(tok)
+        if 'go' in target_skills:
+            target_skills.add('golang')
+        if 'golang' in target_skills:
+            target_skills.add('go')
+
+        # 1. Search Terms (Max: 40 points) — strict word-boundary matching
         search_score = 0.0
         for term in self.search_terms:
-            term_low = term.lower()
-            if term_low in job_title_lower:
-                search_score += RELEVANCE_WEIGHTS['term_in_title'] * self._get_multiplier(term_low, ['keyword', 'keywords'])
-            elif term_low in job_description_lower:
-                search_score += RELEVANCE_WEIGHTS['term_in_desc'] * self._get_multiplier(term_low, ['keyword', 'keywords'])
+            term_low = term.lower().strip()
+            if not term_low:
+                continue
+            mult = self._get_multiplier(term_low, ['keyword', 'keywords'])
+            if self._term_in_text(term_low, job_title_lower):
+                search_score += RELEVANCE_WEIGHTS['term_in_title'] * mult
+            elif self._term_in_text(term_low, job_description_lower) or term_low in job_skill_set:
+                search_score += max(RELEVANCE_WEIGHTS['term_in_desc'], 18) * mult
         score += min(search_score, 40.0)
 
-        # 2. Skills & Tools (Max: 25 points)
+        # 2. Skills & Tools (Max: 25 points) — only reward skills relevant to the user/query
         skill_tool_score = 0.0
-        for skill in job.skills:
-            skill_tool_score += RELEVANCE_WEIGHTS['skill'] * self._get_multiplier(skill.lower(), ['skill', 'skills'])
-        for tool in job.extracted_tools:
-            skill_tool_score += RELEVANCE_WEIGHTS['tool'] * self._get_multiplier(tool.lower(), ['tool', 'tools', 'tools_platforms'])
-        for soft_skill in job.extracted_soft_skills:
-            skill_tool_score += RELEVANCE_WEIGHTS['soft_skill'] * self._get_multiplier(soft_skill.lower(), ['soft_skill', 'soft_skills'])
-        
-        # Minor bonus for specific title words (Max: 5 points within the 25 cap or separate?)
-        # Let's keep title_word minor and inside the skill/tool umbrella for simplicity
-        for word in re.findall(r'\b\w+\b', job_title_lower):
-            skill_tool_score += RELEVANCE_WEIGHTS['title_word'] * self._get_multiplier(word, ['title_word', 'title'])
-        
+        matched_skill_count = 0
+        for skill in job_skills:
+            mult = self._get_multiplier(skill, ['skill', 'skills'])
+            if not target_skills or skill in target_skills or mult > 1.0:
+                matched_skill_count += 1
+                base_pts = RELEVANCE_WEIGHTS['skill'] * (2.0 if matched_skill_count == 1 and target_skills else 1.0)
+                skill_tool_score += base_pts * mult
+        for tool in job_tools:
+            mult = self._get_multiplier(tool, ['tool', 'tools', 'tools_platforms'])
+            if not target_skills or tool in target_skills or mult > 1.0:
+                matched_skill_count += 1
+                skill_tool_score += RELEVANCE_WEIGHTS['tool'] * mult
+
+        has_domain_match = (search_score > 0) or (matched_skill_count > 0)
+        if has_domain_match:
+            soft_pts = 0.0
+            for soft_skill in job_soft:
+                soft_pts += RELEVANCE_WEIGHTS['soft_skill'] * self._get_multiplier(soft_skill, ['soft_skill', 'soft_skills'])
+            skill_tool_score += min(soft_pts, 4.0)
+
+            title_pts = 0.0
+            for word in re.findall(r'\b\w+\b', job_title_lower):
+                if word not in self._TITLE_STOPWORDS and len(word) >= 2:
+                    title_pts += RELEVANCE_WEIGHTS['title_word'] * self._get_multiplier(word, ['title_word', 'title'])
+            skill_tool_score += min(title_pts, 4.0)
+
         score += min(skill_tool_score, 25.0)
 
-        # 3. Experience (Max: 20 points)
+        # 3. Experience (Max: 20 points) + severe seniority-overreach penalty
         exp_score = 0.0
+        severe_exp_mismatch = False
         if self.experience:
             user_min_exp, user_max_exp = self.user_exp_range
             if user_min_exp is not None:
@@ -6086,11 +6241,15 @@ class EnhancedJobScraper:
                 if job.min_experience_years is not None and job.max_experience_years is not None:
                     if max(user_min_exp, job.min_experience_years) <= min(user_upper, job.max_experience_years):
                         exp_score += RELEVANCE_WEIGHTS['exp_match']
+                    elif user_max_exp is not None and job.min_experience_years > user_max_exp + 3:
+                        severe_exp_mismatch = True
                 elif job.min_experience_years is not None and job.max_experience_years is None:
                     if user_upper >= job.min_experience_years:
                         exp_score += RELEVANCE_WEIGHTS['exp_match']
+                    elif user_max_exp is not None and job.min_experience_years > user_max_exp + 3:
+                        severe_exp_mismatch = True
                 elif job.min_experience_years is None and user_max_exp is None:
-                    exp_score += RELEVANCE_WEIGHTS['exp_match'] * 0.5 
+                    exp_score += RELEVANCE_WEIGHTS['exp_match'] * 0.5
                 elif job.min_experience_years is None:
                     exp_match_keywords = self._extract_keywords_from_description(job.experience, re.findall(r'\b\w+\b', self.experience.lower()))
                     if exp_match_keywords:
@@ -6105,32 +6264,24 @@ class EnhancedJobScraper:
             logistics_score += RELEVANCE_WEIGHTS['job_type']
         score += min(logistics_score, 15.0)
 
-        # 5. Recency Multiplier (Up to 20% boost)
-        try:
-            if 'ago' in job.posted_date.lower():
-                parts = job.posted_date.lower().replace('posted', '').replace('ago', '').strip().split(' ')
-                num = int(parts[0])
-                unit = parts[1]
-                if 'hour' in unit:
-                    posted_date = datetime.datetime.now() - datetime.timedelta(hours=num)
-                elif 'day' in unit:
-                    posted_date = datetime.datetime.now() - datetime.timedelta(days=num)
-                elif 'week' in unit:
-                    posted_date = datetime.datetime.now() - datetime.timedelta(weeks=num)
-                elif 'month' in unit:
-                    posted_date = datetime.datetime.now() - datetime.timedelta(days=num * 30)
-                else:
-                    posted_date = datetime.datetime.min
-            else:
-                posted_date = datetime.datetime.strptime(job.posted_date, '%Y-%m-%d')
-        except (ValueError, AttributeError, IndexError):
-            posted_date = datetime.datetime.min
+        # Domain-overlap gate: if neither search terms nor user skills matched at all,
+        # logistics + experience alone must not inflate unrelated jobs (e.g. Nurse/Sales/Chef).
+        if not has_domain_match:
+            score *= 0.40
+        elif severe_exp_mismatch:
+            score *= 0.65
 
-        days_ago = (datetime.datetime.now() - posted_date).days
-        if days_ago <= 7:
-            score *= RECENCY_MULTIPLIERS['week']
-        elif days_ago <= 30:
-            score *= RECENCY_MULTIPLIERS['month']
+        # 5. Recency Multiplier & Staleness Decay (ghost jobs >= 60d are penalized)
+        days_ago = self._parse_posted_days_ago(job.posted_date)
+        if days_ago is not None:
+            if days_ago <= 7:
+                score *= RECENCY_MULTIPLIERS['week']
+            elif days_ago <= 30:
+                score *= RECENCY_MULTIPLIERS['month']
+            elif days_ago >= 90:
+                score *= 0.40
+            elif days_ago >= 60:
+                score *= 0.55
 
         # Final cap and rounding
         return round(min(score, 100.0), 1)
@@ -7147,25 +7298,25 @@ class EnhancedJobScraper:
             self.task.update_state(state='PROGRESS', meta={'status': f'Deduplicating and scoring {len(all_jobs)} jobs...', 'progress': 85})
 
         unique_jobs: Dict[str, Job] = {}
+        unique_canon: Dict[str, Tuple[str, str, str]] = {}
         for job in all_jobs:
-            norm_title = normalize_for_hash(job.title)
-            norm_comp = normalize_for_hash(job.company)
-            norm_loc = normalize_for_hash(job.location)
+            norm_title, norm_comp, norm_loc = canonical_job_hash_parts(job.title, job.company, job.location)
             norm = f"{norm_title}|{norm_comp}|{norm_loc}"
             key = hashlib.md5(norm.encode('utf-8'), usedforsecurity=False).hexdigest()
 
-            # Fuzzy cross-board deduplication for same company + near-identical title
+            # Fuzzy cross-board deduplication for same canonical company + near-identical title
             matched_key = key if key in unique_jobs else None
             if matched_key is None and rf_fuzz is not None and norm_comp and norm_comp != 'n/a':
-                for existing_key, existing_job in unique_jobs.items():
-                    if normalize_for_hash(existing_job.company) == norm_comp:
-                        if rf_fuzz.token_set_ratio(norm_title, normalize_for_hash(existing_job.title)) >= 90:
+                for existing_key, existing_canon in unique_canon.items():
+                    if existing_canon[1] == norm_comp:
+                        if rf_fuzz.token_set_ratio(norm_title, existing_canon[0]) >= 90:
                             matched_key = existing_key
                             break
 
             target_key = matched_key or key
             if target_key not in unique_jobs or job.relevance_score > unique_jobs[target_key].relevance_score:
                 unique_jobs[target_key] = job
+                unique_canon[target_key] = (norm_title, norm_comp, norm_loc)
         
         filtered_jobs = list(unique_jobs.values())
         filtered_jobs = [job for job in filtered_jobs if job.title and job.title != 'N/A' and job.link and job.link != 'N/A']
@@ -13368,7 +13519,23 @@ def format_salary(salary_raw: str, title: str = '', min_exp: int = None, max_exp
     # Competitive benchmark inference based on title & experience
     title_lower = (title or '').lower()
     loc_lower = (location or '').lower()
-    is_us = any(k in loc_lower for k in ('us', 'usa', 'fl', 'co', 'nj', 'ny', 'ca', 'tx', 'united states'))
+    non_us_markers = (
+        'india', 'karnataka', 'maharashtra', 'telangana', 'tamil nadu', 'kerala',
+        'west bengal', 'haryana', 'uttar pradesh', 'gujarat', 'odisha', 'bengaluru',
+        'bangalore', 'coimbatore', 'cochin', 'kochi', 'calcutta', 'kolkata',
+        'bhubaneswar', 'hyderabad', 'mumbai', 'pune', 'chennai', 'delhi', 'noida',
+        'gurugram', 'gurgaon', 'uk', 'united kingdom', 'london', 'germany', 'berlin',
+        'australia', 'sydney', 'melbourne', 'canada', 'toronto', 'singapore', 'dubai',
+        'france', 'netherlands', 'ireland',
+    )
+    has_non_us = any(re.search(rf'\b{re.escape(m)}\b', loc_lower) for m in non_us_markers)
+    is_us = False
+    if not has_non_us:
+        is_us = bool(
+            re.search(r'\b(united states|u\.s\.a?\.?|usa|new york|san francisco|los angeles|seattle|austin|boston|chicago|denver|atlanta|miami|dallas|houston|silicon valley|bay area|nyc)\b', loc_lower)
+            or re.search(r'(?:^|\bremote\s*[-–(]\s*|\b)us(?:\s*[-–)]|\s+remote|$)', loc_lower)
+            or re.search(r'(?:,\s*|\s+)(al|ak|az|ar|ca|co|ct|de|fl|ga|hi|id|il|ia|ks|ky|la|me|md|ma|mi|mn|ms|mo|mt|ne|nv|nh|nj|nm|ny|nc|nd|oh|ok|or|pa|ri|sc|sd|tn|tx|ut|vt|va|wa|wv|wi|wy)(?:\b|$)', loc_lower)
+        )
 
     if any(k in title_lower for k in ('architect', 'principal', 'staff', 'director', 'vp', 'head')):
         return "$160k – $220k / yr" if is_us else "₹32L – ₹50L / yr"
@@ -13443,24 +13610,23 @@ def enrich_job_data(job: dict, user_skills: list = None, user_years: int = None)
         missing = [s for s in job_skills_list if s not in user_skill_set][:4]
 
         raw_db_score = job.get('relevance_score')
-        if raw_db_score and float(raw_db_score) > 0:
+        if raw_db_score is not None and float(raw_db_score) > 0:
             calc_score = int(round(float(raw_db_score)))
             if matched:
                 calc_score = max(calc_score, 68 + min(len(matched) * 7, 28))
+            calc_score = max(1, min(calc_score, 98))
         else:
             if matched:
-                calc_score = 68 + min(len(matched) * 8, 28)
+                calc_score = max(58, min(68 + min(len(matched) * 8, 28), 98))
             else:
-                calc_score = 65
-
-        calc_score = max(58, min(calc_score, 98))
+                calc_score = 45
     else:
         raw_db_score = job.get('relevance_score')
-        if raw_db_score and float(raw_db_score) > 0:
-            calc_score = int(round(float(raw_db_score)))
+        if raw_db_score is not None and float(raw_db_score) > 0:
+            calc_score = max(1, min(int(round(float(raw_db_score))), 98))
         else:
             calc_score = 72 + (int(job.get('id', 1)) * 5) % 22
-        calc_score = max(60, min(calc_score, 96))
+            calc_score = max(60, min(calc_score, 96))
         matched = job_skills_list[:3]
         missing = job_skills_list[3:6]
 
