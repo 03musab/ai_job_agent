@@ -14883,6 +14883,7 @@ def api_admin_analytics():
             jobs_db_path=jobs_db_path,
             outreach_db_path=outreach_db_path,
             mask_emails=False,
+            max_recent=200,
         )
         resp = make_response(jsonify(payload))
         resp.headers['Cache-Control'] = 'private, no-store'
@@ -14892,6 +14893,111 @@ def api_admin_analytics():
         resp = make_response(jsonify({'error': f'Analytics error: {type(exc).__name__}'}), 500)
         resp.headers['Cache-Control'] = 'private, no-store'
         return resp
+
+
+def _upsert_marketing_lead(
+    email: str,
+    full_name: str = '',
+    target_role: str = '',
+    ats_score: int = 0,
+    source: str = 'ats.jobsnap.me',
+    created_at: str = '',
+) -> None:
+    """Persist an ATS checker lead directly into the main app's DB (Postgres or SQLite)."""
+    clean_email = (email or '').strip().lower()[:180]
+    clean_name = (full_name or '').strip()[:120]
+    clean_role = (target_role or 'Software Engineer').strip()[:120]
+    clean_source = (source or 'ats.jobsnap.me').strip()[:80]
+    now_iso = (created_at or '').strip() or datetime.datetime.now(datetime.timezone.utc).isoformat()
+    try:
+        score_int = max(0, min(100, int(round(float(ats_score)))))
+    except (TypeError, ValueError):
+        score_int = 0
+
+    if is_postgres_configured():
+        with db.engine.begin() as conn:
+            conn.execute(text("""
+                CREATE TABLE IF NOT EXISTS marketing_leads (
+                    id SERIAL PRIMARY KEY,
+                    email TEXT UNIQUE NOT NULL,
+                    full_name TEXT DEFAULT '',
+                    target_role TEXT DEFAULT '',
+                    ats_score INTEGER DEFAULT 0,
+                    source TEXT DEFAULT 'free_resume_check',
+                    created_at TEXT NOT NULL
+                )
+            """))
+            conn.execute(text("""
+                INSERT INTO marketing_leads (email, full_name, target_role, ats_score, source, created_at)
+                VALUES (:email, :full_name, :target_role, :ats_score, :source, :created_at)
+                ON CONFLICT (email) DO UPDATE SET
+                    full_name = CASE WHEN EXCLUDED.full_name != '' THEN EXCLUDED.full_name ELSE marketing_leads.full_name END,
+                    target_role = CASE WHEN EXCLUDED.target_role != '' THEN EXCLUDED.target_role ELSE marketing_leads.target_role END,
+                    ats_score = EXCLUDED.ats_score,
+                    source = EXCLUDED.source,
+                    created_at = EXCLUDED.created_at
+            """), {
+                'email': clean_email,
+                'full_name': clean_name,
+                'target_role': clean_role,
+                'ats_score': score_int,
+                'source': clean_source,
+                'created_at': now_iso,
+            })
+        return
+
+    conn = sqlite3.connect(JobDatabase().db_path, timeout=5)
+    try:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS marketing_leads (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT UNIQUE NOT NULL,
+                full_name TEXT DEFAULT '',
+                target_role TEXT DEFAULT '',
+                ats_score INTEGER DEFAULT 0,
+                source TEXT DEFAULT 'free_resume_check',
+                created_at TEXT NOT NULL
+            )
+        """)
+        conn.execute("""
+            INSERT INTO marketing_leads (email, full_name, target_role, ats_score, source, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(email) DO UPDATE SET
+                full_name = CASE WHEN excluded.full_name != '' THEN excluded.full_name ELSE marketing_leads.full_name END,
+                target_role = CASE WHEN excluded.target_role != '' THEN excluded.target_role ELSE marketing_leads.target_role END,
+                ats_score = excluded.ats_score,
+                source = excluded.source,
+                created_at = excluded.created_at
+        """, (clean_email, clean_name, clean_role, score_int, clean_source, now_iso))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+@app.route('/api/internal/ats-leads', methods=['POST'])
+def api_internal_ats_leads():
+    """Receive real-time ATS checker lead submissions from ats.jobsnap.me for the Admin Panel."""
+    expected = (os.environ.get('GROWTH_ADMIN_KEY') or os.environ.get('ATS_SYNC_SECRET') or '').strip()
+    provided = (request.headers.get('X-Admin-Key') or '').strip()
+    if not expected or not provided or not hmac.compare_digest(expected, provided):
+        return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+
+    body = request.get_json(silent=True) or {}
+    email = str(body.get('email') or '').strip().lower()
+    if not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', email):
+        return jsonify({'success': False, 'error': 'Invalid email'}), 400
+
+    _upsert_marketing_lead(
+        email=email,
+        full_name=str(body.get('full_name') or ''),
+        target_role=str(body.get('target_role') or 'Software Engineer'),
+        ats_score=body.get('ats_score', 0),
+        source=str(body.get('source') or 'ats.jobsnap.me'),
+        created_at=str(body.get('created_at') or ''),
+    )
+    from analytics_service import clear_analytics_cache
+    clear_analytics_cache()
+    return jsonify({'success': True, 'email': email}), 201
 
 
 @app.route('/admin/social', methods=['GET'])

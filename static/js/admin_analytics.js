@@ -225,7 +225,7 @@
 
         const src = ats.source || "unavailable";
         const badgeStyle =
-            src === "remote"
+            src === "remote" || src === "database"
                 ? "bg-primary/15 text-primary border-primary/35"
                 : src === "local"
                   ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35"
@@ -278,8 +278,84 @@
             }
         }
 
+        renderAtsDirectory(ats);
         renderTimeseriesChart();
         updateUpdatedStamp(data.generated_at);
+    }
+
+    function renderAtsDirectory(ats) {
+        const body = document.getElementById("band-ats-leads-table");
+        const countEl = document.getElementById("ats-dir-count");
+        const searchEl = document.getElementById("ats-dir-search");
+        const scopeEl = document.getElementById("ats-dir-scope");
+        if (!body) return;
+
+        const src = ats?.source || "unavailable";
+        const scope = scopeEl?.value || "all_time";
+        const rawList = scope === "in_range" ? (ats?.recent || []) : (ats?.all_leads || ats?.recent || []);
+        const q = (searchEl?.value || "").trim().toLowerCase();
+
+        const filtered = rawList.filter((item) => {
+            if (!q) return true;
+            const hay = `${item.email || ""} ${item.full_name || ""} ${item.target_role || ""} ${item.source || ""}`.toLowerCase();
+            return hay.includes(q);
+        });
+
+        if (countEl) {
+            countEl.textContent = rawList.length ? `(${filtered.length} of ${rawList.length})` : "(0)";
+        }
+
+        if (src === "unavailable" && !rawList.length) {
+            body.innerHTML = `<p class="rounded-lg border border-dashed border-outline-variant p-4 text-center font-body-sm text-[12px] text-on-surface-variant">No ATS lead source connected yet. Set GROWTH_ADMIN_KEY (or share DATABASE_URL) between ats.jobsnap.me and the main app.</p>`;
+            return;
+        }
+
+        if (!filtered.length) {
+            body.innerHTML = `<p class="rounded-lg border border-dashed border-outline-variant p-4 text-center font-body-sm text-[12px] text-on-surface-variant">${rawList.length ? "No ATS emails match your search." : "No one has submitted an email on ats.jobsnap.me yet. New submissions will appear here automatically."}</p>`;
+            return;
+        }
+
+        const rowsHtml = filtered
+            .map((item) => {
+                const sc = item.ats_score;
+                const scoreClass =
+                    sc != null && sc >= 80
+                        ? "bg-primary/15 text-primary border-primary/35"
+                        : sc != null && sc >= 60
+                          ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35"
+                          : "bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/35";
+                const scoreBadge =
+                    sc != null
+                        ? `<span class="rounded-full ${scoreClass} border px-2 py-0.5 font-data-mono text-[11px] font-bold tabular-nums">${esc(sc)}/100</span>`
+                        : `<span class="font-data-mono text-[11px] text-on-surface-variant">—</span>`;
+                const dt = item.created_at ? esc(String(item.created_at).replace("T", " ").slice(0, 16)) : "—";
+                return `
+                    <tr class="border-b border-outline-variant/60 last:border-0">
+                        <td class="px-3 py-2.5 font-data-mono text-[12px] font-medium text-on-surface whitespace-nowrap">${esc(item.email)}</td>
+                        <td class="px-3 py-2.5 font-body-sm text-[12.5px] text-on-surface whitespace-nowrap">${esc(item.full_name || "—")}</td>
+                        <td class="px-3 py-2.5 font-body-sm text-[12.5px] text-on-surface-variant whitespace-nowrap">${esc(item.target_role || "Unspecified")}</td>
+                        <td class="px-3 py-2.5 whitespace-nowrap">${scoreBadge}</td>
+                        <td class="px-3 py-2.5 font-data-mono text-[11px] text-on-surface-variant whitespace-nowrap">${esc(item.source || "ats.jobsnap.me")}</td>
+                        <td class="px-3 py-2.5 font-data-mono text-[11px] tabular-nums text-on-surface-variant whitespace-nowrap">${dt}</td>
+                    </tr>`;
+            })
+            .join("");
+
+        body.innerHTML = `
+            <table class="w-full min-w-[680px] text-left">
+                <thead>
+                    <tr class="border-b border-outline-variant text-on-surface-variant font-data-mono text-[11px] uppercase tracking-wider">
+                        <th scope="col" class="px-3 py-2 font-medium">Email</th>
+                        <th scope="col" class="px-3 py-2 font-medium">Name</th>
+                        <th scope="col" class="px-3 py-2 font-medium">Target Role</th>
+                        <th scope="col" class="px-3 py-2 font-medium">ATS Score</th>
+                        <th scope="col" class="px-3 py-2 font-medium">Source</th>
+                        <th scope="col" class="px-3 py-2 font-medium">Submitted (UTC)</th>
+                    </tr>
+                </thead>
+                <tbody class="bg-surface-container-lowest">${rowsHtml}</tbody>
+            </table>
+        `;
     }
 
     function renderSocial(data) {
@@ -804,6 +880,7 @@
                 setMetricText(document.getElementById("kpi-ats-avg"), null, "", "Failed to fetch ATS metrics");
                 renderDeltaPill(document.getElementById("kpi-ats-delta"), null, state.range);
                 renderBandError("band-ats-body", "ats", `Failed to load ATS leads${detail}.`);
+                renderBandError("band-ats-leads-table", "ats", `Failed to load ATS checker emails${detail}.`);
             } else if (section === "social") {
                 renderBandError("band-social-body", "social", `Failed to load social metrics${detail}.`);
             }
@@ -892,6 +969,16 @@
     }
     if (usersFilterEl) {
         usersFilterEl.addEventListener("change", () => renderUsersDirectory(state.coreData?.directory?.users || []));
+    }
+
+    // ATS Checker Emails directory search/scope controls
+    const atsSearchEl = document.getElementById("ats-dir-search");
+    const atsScopeEl = document.getElementById("ats-dir-scope");
+    if (atsSearchEl) {
+        atsSearchEl.addEventListener("input", () => renderAtsDirectory(state.atsData?.ats || {}));
+    }
+    if (atsScopeEl) {
+        atsScopeEl.addEventListener("change", () => renderAtsDirectory(state.atsData?.ats || {}));
     }
 
     // Delegated per-band Retry buttons

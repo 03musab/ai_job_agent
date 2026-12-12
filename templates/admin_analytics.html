@@ -319,6 +319,38 @@
         </div>
     </section>
 
+    <!-- BAND 6B: ATS Checker Emails Directory (ats.jobsnap.me) -->
+    <section aria-label="ATS Checker Emails" class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col gap-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+                <p class="font-data-mono text-[11px] text-primary uppercase tracking-widest">ats.jobsnap.me Lead Capture</p>
+                <h2 class="font-headline-md text-on-surface text-[17px] font-bold mt-0.5">ATS Checker Emails <span id="ats-dir-count" class="font-data-mono text-[12px] font-normal text-on-surface-variant tabular-nums"></span></h2>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+                <input id="ats-dir-search"
+                       type="search"
+                       placeholder="Filter email, name, target role..."
+                       aria-label="Filter ATS checker emails"
+                       class="px-3 py-1.5 rounded-lg border border-outline-variant bg-surface-container-lowest text-on-surface font-body-sm text-[12px] w-56">
+                <select id="ats-dir-scope" aria-label="ATS leads time scope"
+                        class="px-2.5 py-1.5 rounded-lg border border-outline-variant bg-surface-container-lowest text-on-surface font-data-mono text-[11px]">
+                    <option value="all_time">All Time</option>
+                    <option value="in_range">Selected Range</option>
+                </select>
+                <a href="https://ats.jobsnap.me/"
+                   target="_blank"
+                   rel="noopener noreferrer"
+                   class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-outline-variant bg-surface-container-lowest text-on-surface-variant font-data-mono text-[11px] hover:text-primary hover:border-primary/50 analytics-transition">
+                    <span>ats.jobsnap.me</span>
+                    <span class="material-symbols-outlined text-[13px]" aria-hidden="true">open_in_new</span>
+                </a>
+            </div>
+        </div>
+        <div id="band-ats-leads-table" class="overflow-x-auto">
+            <div class="analytics-skeleton h-24 w-full rounded-lg"></div>
+        </div>
+    </section>
+
     <!-- BAND 7: Platform Inventory & Recent Jobs -->
     <section aria-label="Platform Inventory and Recent Jobs" class="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <article class="border border-outline-variant rounded-xl p-5 bg-surface-container flex flex-col gap-4">

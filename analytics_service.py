@@ -758,20 +758,73 @@ def aggregate_core_section(
     }
 
 
+def _read_db_marketing_leads(engine: Optional[Engine]) -> Tuple[bool, List[Dict[str, Any]]]:
+    """Read `marketing_leads` rows directly from the main app's Postgres or SQLite engine."""
+    if engine is None:
+        return False, []
+    try:
+        leads_t = _reflect_table(engine, "marketing_leads")
+        if leads_t is None:
+            return False, []
+        col_names = [
+            c for c in ("id", "email", "full_name", "target_role", "ats_score", "source", "created_at")
+            if c in leads_t.c
+        ]
+        if "email" not in col_names:
+            return False, []
+        order_col = leads_t.c.id if "id" in leads_t.c else leads_t.c.email
+        with engine.connect() as conn:
+            rows = conn.execute(
+                select(*[leads_t.c[c] for c in col_names]).order_by(desc(order_col))
+            ).mappings().all()
+        return True, [dict(r) for r in rows]
+    except Exception as exc:
+        logger.warning("Shared DB marketing_leads read failed: %s", exc)
+        return False, []
+
+
+def _merge_ats_rows(*sources: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Merge ATS lead lists across DB, remote API, and local SQLite, keeping newest entry per email."""
+    by_email: Dict[str, Dict[str, Any]] = {}
+    no_email: List[Dict[str, Any]] = []
+    for rows in sources:
+        for r in rows or []:
+            email_key = str(r.get("email") or "").strip().lower()
+            if not email_key:
+                no_email.append(dict(r))
+                continue
+            existing = by_email.get(email_key)
+            if existing is None:
+                by_email[email_key] = dict(r)
+                continue
+            new_dt = _parse_utc_dt(r.get("created_at")) or datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+            old_dt = _parse_utc_dt(existing.get("created_at")) or datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+            if new_dt >= old_dt:
+                merged = dict(existing)
+                merged.update({k: v for k, v in r.items() if v not in (None, "")})
+                by_email[email_key] = merged
+    return list(by_email.values()) + no_email
+
+
 def _fetch_ats_rows(
     remote_url: Optional[str] = None,
     admin_key: Optional[str] = None,
     local_leads_db: Optional[Path] = None,
-    timeout_s: float = 3.0,
+    db_engine: Optional[Engine] = None,
+    timeout_s: float = 6.0,
 ) -> Tuple[str, List[Dict[str, Any]]]:
     """
-    Fetch ATS leads from remote `ats.jobsnap.me/api/leads` (3s timeout);
-    on any error or missing key, fall back to local `marketing/growth_site/leads.db`.
-    Returns `(source, rows)` where `source` is `"remote"`, `"local"`, or `"unavailable"`.
+    Fetch & merge ATS leads from:
+      1. Remote `ats.jobsnap.me/api/leads` (when GROWTH_ADMIN_KEY is configured)
+      2. Main app's shared Postgres / SQLite `marketing_leads` table (`db_engine`)
+      3. Local `marketing/growth_site/leads.db` fallback
+    Returns `(source, merged_rows)` where `source` is `"remote"`, `"database"`, `"local"`, or `"unavailable"`.
     """
     url = (remote_url if remote_url is not None else os.environ.get("ATS_LEADS_API_URL", "https://ats.jobsnap.me/api/leads")).strip()
-    key = (admin_key if admin_key is not None else os.environ.get("GROWTH_ADMIN_KEY", "")).strip()
+    key = (admin_key if admin_key is not None else (os.environ.get("GROWTH_ADMIN_KEY") or os.environ.get("ATS_SYNC_SECRET") or "")).strip()
 
+    remote_ok = False
+    remote_rows: List[Dict[str, Any]] = []
     if url and key:
         try:
             req = urllib.request.Request(
@@ -783,11 +836,15 @@ def _fetch_ats_rows(
                     payload = json.loads(resp.read().decode("utf-8"))
                     leads = payload.get("leads") if isinstance(payload, dict) else None
                     if isinstance(leads, list):
-                        return "remote", leads
+                        remote_ok = True
+                        remote_rows = leads
         except Exception as exc:
-            logger.info("Remote ATS leads fetch failed (%s); falling back to local DB.", exc)
+            logger.info("Remote ATS leads fetch failed (%s); falling back to shared/local DB.", exc)
 
-    # Local fallback: marketing/growth_site/leads.db
+    db_ok, db_rows = _read_db_marketing_leads(db_engine)
+
+    local_ok = False
+    local_rows: List[Dict[str, Any]] = []
     db_path = local_leads_db or (Path(__file__).resolve().parent / "marketing" / "growth_site" / "leads.db")
     if db_path.is_file():
         try:
@@ -798,11 +855,22 @@ def _fetch_ats_rows(
                     "SELECT id, email, full_name, target_role, ats_score, source, created_at "
                     "FROM marketing_leads ORDER BY id DESC"
                 ).fetchall()
-                return "local", [dict(r) for r in rows]
+                local_ok = True
+                local_rows = [dict(r) for r in rows]
             finally:
                 conn.close()
         except Exception as exc:
             logger.warning("Local ATS leads DB read failed: %s", exc)
+
+    if remote_ok or db_ok or local_ok:
+        merged = _merge_ats_rows(local_rows, db_rows, remote_rows)
+        if remote_ok:
+            source = "remote"
+        elif db_ok:
+            source = "database"
+        else:
+            source = "local"
+        return source, merged
 
     return "unavailable", []
 
@@ -813,6 +881,7 @@ def aggregate_ats_section(
     remote_url: Optional[str] = None,
     admin_key: Optional[str] = None,
     local_leads_db: Optional[Path] = None,
+    db_engine: Optional[Engine] = None,
     mask_emails: bool = True,
     max_recent: Optional[int] = 10,
 ) -> Dict[str, Any]:
@@ -823,17 +892,18 @@ def aggregate_ats_section(
         remote_url=remote_url,
         admin_key=admin_key,
         local_leads_db=local_leads_db,
-        timeout_s=3.0,
+        db_engine=db_engine,
+        timeout_s=6.0,
     )
 
     if source == "unavailable":
         return {
             "kpis": {
-                "ats_leads": {"value": None, "delta_pct": None, "reason": "ATS leads source unreachable and local leads.db not found"},
-                "ats_avg_score": {"value": None, "delta_pct": None, "reason": "ATS leads source unreachable and local leads.db not found"},
+                "ats_leads": {"value": None, "delta_pct": None, "reason": "ATS leads source unreachable and no marketing_leads table or leads.db found"},
+                "ats_avg_score": {"value": None, "delta_pct": None, "reason": "ATS leads source unreachable and no marketing_leads table or leads.db found"},
             },
             "timeseries": {"ats_leads": []},
-            "ats": {"source": "unavailable", "top_roles": [], "recent": []},
+            "ats": {"source": "unavailable", "total_all_time": 0, "top_roles": [], "recent": [], "all_leads": []},
         }
 
     in_range: List[Dict[str, Any]] = []
@@ -879,16 +949,24 @@ def aggregate_ats_section(
         reverse=True,
     )
     recent_slice = recent_sorted if max_recent is None else recent_sorted[:max_recent]
-    recent_out = []
-    for r in recent_slice:
+    def _format_lead(r: Dict[str, Any]) -> Dict[str, Any]:
         raw_email = str(r.get("email") or "")
-        recent_out.append({
+        return {
             "email": mask_email(raw_email) if mask_emails else raw_email,
             "full_name": str(r.get("full_name") or ""),
             "target_role": str(r.get("target_role") or "Unspecified"),
             "ats_score": int(r["ats_score"]) if r.get("ats_score") is not None else None,
+            "source": str(r.get("source") or "free_resume_check"),
             "created_at": str(r.get("created_at") or ""),
-        })
+        }
+
+    recent_out = [_format_lead(r) for r in recent_slice]
+    all_sorted = sorted(
+        all_rows,
+        key=lambda x: (_parse_utc_dt(x.get("created_at")) or datetime.datetime.min.replace(tzinfo=datetime.timezone.utc), int(x.get("id") or 0)),
+        reverse=True,
+    )
+    all_out = [_format_lead(r) for r in (all_sorted if max_recent is None else all_sorted[:max(max_recent, 200)])]
 
     return {
         "kpis": {
@@ -907,8 +985,10 @@ def aggregate_ats_section(
         },
         "ats": {
             "source": source,
+            "total_all_time": len(all_rows),
             "top_roles": [{"role": role, "count": cnt} for role, cnt in role_counter.most_common(6)],
             "recent": recent_out,
+            "all_leads": all_out,
         },
     }
 
@@ -1049,7 +1129,8 @@ def get_analytics_payload(
 
     now = now_utc or datetime.datetime.now(datetime.timezone.utc)
     owns_engines = False
-    if "core" in clean_sections and (jobs_engine is None or outreach_engine is None):
+    needs_db_engine = ("core" in clean_sections) or ("ats" in clean_sections and ats_local_db is None)
+    if needs_db_engine and (jobs_engine is None or outreach_engine is None):
         j_eng, o_eng, owns_engines = build_engines(
             jobs_db_path=jobs_db_path,
             outreach_db_path=outreach_db_path,
@@ -1094,6 +1175,7 @@ def get_analytics_payload(
                 remote_url=ats_remote_url,
                 admin_key=ats_admin_key,
                 local_leads_db=ats_local_db,
+                db_engine=jobs_engine,
                 mask_emails=mask_emails,
                 max_recent=max_recent,
             )

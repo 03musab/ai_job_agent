@@ -96,7 +96,7 @@ def init_leads_db() -> None:
         conn.close()
 
 
-def save_lead(email: str, full_name: str, target_role: str, ats_score: int, source: str = "free_resume_check") -> None:
+def save_lead(email: str, full_name: str, target_role: str, ats_score: int, source: str = "free_resume_check") -> str:
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
     clean_source = (source or "free_resume_check").strip()[:80]
 
@@ -119,7 +119,7 @@ def save_lead(email: str, full_name: str, target_role: str, ats_score: int, sour
                     )
         finally:
             conn.close()
-        return
+        return now_iso
 
     conn = sqlite3.connect(str(LEADS_DB))
     try:
@@ -138,6 +138,7 @@ def save_lead(email: str, full_name: str, target_role: str, ats_score: int, sour
         conn.commit()
     finally:
         conn.close()
+    return now_iso
 
 
 def fetch_all_leads() -> List[Dict[str, Any]]:
@@ -210,9 +211,48 @@ def _post_lead_webhook(payload: Dict[str, Any]) -> bool:
         return False
 
 
-def _dispatch_lead_automations(email: str, target_role: str, report: Dict[str, Any]) -> None:
-    """Run non-blocking Resend emails + optional webhook after a resume check."""
+def _push_lead_to_admin_panel(
+    email: str,
+    full_name: str,
+    target_role: str,
+    ats_score: int,
+    created_at: str,
+    source: str = "ats.jobsnap.me",
+) -> bool:
+    """Push newly submitted ats.jobsnap.me lead directly to the main AI JobSnap Admin Panel."""
+    sync_key = (os.environ.get("GROWTH_ADMIN_KEY") or os.environ.get("ATS_SYNC_SECRET") or "").strip()
+    sync_url = (os.environ.get("MAIN_APP_ATS_SYNC_URL") or "https://jobsnap.me/api/internal/ats-leads").strip()
+    if not sync_key or not sync_url:
+        return False
+    body = json.dumps({
+        "email": email,
+        "full_name": full_name,
+        "target_role": target_role,
+        "ats_score": int(ats_score),
+        "source": source,
+        "created_at": created_at,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        sync_url,
+        data=body,
+        headers={
+            "X-Admin-Key": sync_key,
+            "Content-Type": "application/json",
+            "User-Agent": "AIJobSnap-Growth/1.0",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            return 200 <= resp.status < 300
+    except Exception:
+        return False
+
+
+def _dispatch_lead_automations(email: str, full_name: str, target_role: str, report: Dict[str, Any], created_at: str) -> None:
+    """Run non-blocking Admin Panel sync + Resend emails + optional webhook after a resume check."""
     score = int(report.get("score", 0))
+    _push_lead_to_admin_panel(email, full_name, target_role, score, created_at)
     missing = report.get("missing_skills") or []
     matched = report.get("matched_skills") or []
     fixes = report.get("fixes") or []
@@ -541,13 +581,13 @@ def api_resume_check():
         return jsonify({"success": False, "error": "Please paste your resume text or upload a PDF/DOCX."}), 400
 
     report = score_resume_ats(resume_text, target_role)
-    save_lead(email, full_name, target_role, report["score"])
+    created_at = save_lead(email, full_name, target_role, report["score"])
 
-    # Fire automatic Resend user report + founder alert + optional webhook in background
+    # Fire automatic Admin Panel sync + Resend user report + founder alert + optional webhook in background
     if not growth_app.testing:
         threading.Thread(
             target=_dispatch_lead_automations,
-            args=(email, target_role, report),
+            args=(email, full_name, target_role, report, created_at),
             daemon=True,
         ).start()
 

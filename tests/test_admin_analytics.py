@@ -518,3 +518,58 @@ def test_sqlite_and_postgres_identical_numbers(tmp_path):
     finally:
         sq_eng.dispose()
         pg_eng.dispose()
+
+
+def test_ats_lead_sync_endpoint_shows_in_admin_panel(tmp_path, monkeypatch):
+    import app as app_module
+
+    db_file = str(tmp_path / "sync_jobs.db")
+    outreach_file = str(tmp_path / "sync_outreach.db")
+    orig_job_db = app_module.JobDatabase
+    orig_out_db = app_module.OutreachDatabase
+    jdb = orig_job_db(db_path=db_file)
+    orig_out_db(db_path=outreach_file)
+
+    monkeypatch.setattr(app_module, "JobDatabase", lambda *a, **kw: orig_job_db(db_path=db_file))
+    monkeypatch.setattr(app_module, "OutreachDatabase", lambda *a, **kw: orig_out_db(db_path=outreach_file))
+    monkeypatch.setenv("ADMIN_USERNAMES", "boss_admin")
+    monkeypatch.setenv("GROWTH_ADMIN_KEY", "test-sync-secret-999")
+    monkeypatch.setenv("ATS_LEADS_API_URL", "http://127.0.0.1:1/unreachable")
+    svc.clear_analytics_cache()
+
+    jdb.add_user("boss_admin", generate_password_hash("Password123!"), role="seeker", email="boss@jobsnap.me", is_pro=True)
+    client = app_module.app.test_client()
+
+    # Unauthorized sync rejected (401)
+    r_unauth = client.post("/api/internal/ats-leads", json={"email": "newlead@college.edu"})
+    assert r_unauth.status_code == 401
+
+    # Valid lead pushed from ats.jobsnap.me -> persisted immediately
+    r_ok = client.post(
+        "/api/internal/ats-leads",
+        headers={"X-Admin-Key": "test-sync-secret-999"},
+        json={
+            "email": "Riya.Dev@college.edu",
+            "full_name": "Riya Sharma",
+            "target_role": "Backend Engineer",
+            "ats_score": 87,
+            "source": "ats.jobsnap.me",
+        },
+    )
+    assert r_ok.status_code == 201
+    assert r_ok.get_json()["email"] == "riya.dev@college.edu"
+
+    # Admin Panel analytics API immediately returns the synced email
+    client.post("/login", data={"username": "boss_admin", "password": "Password123!"})
+    resp = client.get("/api/admin/analytics?range=30d&sections=ats&refresh=1")
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["ats"]["source"] in ("database", "remote")
+    assert any(l["email"] == "riya.dev@college.edu" and l["ats_score"] == 87 for l in data["ats"]["all_leads"])
+    assert any(l["email"] == "riya.dev@college.edu" for l in data["ats"]["recent"])
+
+    # Admin HTML renders the dedicated ATS Checker Emails section
+    html_resp = client.get("/admin/analytics")
+    assert html_resp.status_code == 200
+    assert b"band-ats-leads-table" in html_resp.data
+    assert b"ATS Checker Emails" in html_resp.data
