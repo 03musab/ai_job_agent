@@ -14874,6 +14874,11 @@ def api_admin_analytics():
             )
 
         sections = parse_sections(request.args.get('sections'))
+        if 'ats' in sections:
+            try:
+                _ensure_marketing_leads_table()
+            except Exception:
+                logger.warning('Could not ensure marketing_leads table before analytics fetch', exc_info=True)
         payload = get_analytics_payload(
             range_key=range_key,
             sections=sections,
@@ -14895,6 +14900,41 @@ def api_admin_analytics():
         return resp
 
 
+def _ensure_marketing_leads_table() -> None:
+    """Ensure the `marketing_leads` table exists in the main app's Postgres or SQLite DB."""
+    if is_postgres_configured():
+        with db.engine.begin() as conn:
+            conn.execute(text("""
+                CREATE TABLE IF NOT EXISTS marketing_leads (
+                    id SERIAL PRIMARY KEY,
+                    email TEXT UNIQUE NOT NULL,
+                    full_name TEXT DEFAULT '',
+                    target_role TEXT DEFAULT '',
+                    ats_score INTEGER DEFAULT 0,
+                    source TEXT DEFAULT 'free_resume_check',
+                    created_at TEXT NOT NULL
+                )
+            """))
+        return
+
+    conn = sqlite3.connect(JobDatabase().db_path, timeout=5)
+    try:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS marketing_leads (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT UNIQUE NOT NULL,
+                full_name TEXT DEFAULT '',
+                target_role TEXT DEFAULT '',
+                ats_score INTEGER DEFAULT 0,
+                source TEXT DEFAULT 'free_resume_check',
+                created_at TEXT NOT NULL
+            )
+        """)
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def _upsert_marketing_lead(
     email: str,
     full_name: str = '',
@@ -14914,19 +14954,10 @@ def _upsert_marketing_lead(
     except (TypeError, ValueError):
         score_int = 0
 
+    _ensure_marketing_leads_table()
+
     if is_postgres_configured():
         with db.engine.begin() as conn:
-            conn.execute(text("""
-                CREATE TABLE IF NOT EXISTS marketing_leads (
-                    id SERIAL PRIMARY KEY,
-                    email TEXT UNIQUE NOT NULL,
-                    full_name TEXT DEFAULT '',
-                    target_role TEXT DEFAULT '',
-                    ats_score INTEGER DEFAULT 0,
-                    source TEXT DEFAULT 'free_resume_check',
-                    created_at TEXT NOT NULL
-                )
-            """))
             conn.execute(text("""
                 INSERT INTO marketing_leads (email, full_name, target_role, ats_score, source, created_at)
                 VALUES (:email, :full_name, :target_role, :ats_score, :source, :created_at)
@@ -14948,17 +14979,6 @@ def _upsert_marketing_lead(
 
     conn = sqlite3.connect(JobDatabase().db_path, timeout=5)
     try:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS marketing_leads (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                email TEXT UNIQUE NOT NULL,
-                full_name TEXT DEFAULT '',
-                target_role TEXT DEFAULT '',
-                ats_score INTEGER DEFAULT 0,
-                source TEXT DEFAULT 'free_resume_check',
-                created_at TEXT NOT NULL
-            )
-        """)
         conn.execute("""
             INSERT INTO marketing_leads (email, full_name, target_role, ats_score, source, created_at)
             VALUES (?, ?, ?, ?, ?, ?)
