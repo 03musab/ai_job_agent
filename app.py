@@ -382,8 +382,9 @@ def _check_rate_limit(bucket: str, key: str, max_requests: int, window_seconds: 
 
 
 def _client_ip() -> str:
-    forwarded = (request.headers.get('X-Forwarded-For') or '').split(',')[0].strip()
-    return forwarded or (request.remote_addr or 'unknown')
+    # ProxyFix(x_for=1) already resolves the trusted upstream hop into request.remote_addr.
+    # Reading raw leftmost X-Forwarded-For allows trivial rate-limit bypass via header spoofing.
+    return (request.remote_addr or 'unknown').strip()
 
 
 def _is_path_within_dir(target_path: str, base_dir: str) -> bool:
@@ -540,6 +541,9 @@ def _add_security_headers(response):
     response.headers.setdefault('X-Content-Type-Options', 'nosniff')
     response.headers.setdefault('X-Frame-Options', 'SAMEORIGIN')
     response.headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
+    response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
+    if request.is_secure or os.environ.get('FLASK_ENV') == 'production':
+        response.headers.setdefault('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
     if request.endpoint != 'static':
         response.headers['Cache-Control'] = 'private, no-store, no-cache, must-revalidate, max-age=0'
         response.headers['Pragma'] = 'no-cache'
@@ -3238,7 +3242,7 @@ class JobDatabase:
         """Adds a job to the database with deduplication and user association."""
         # The hash must be unique per user for the same job to allow multiple users to track it.
         norm = f"{normalize_for_hash(job.title)}|{normalize_for_hash(job.company)}|{normalize_for_hash(job.location)}|{user_id}"
-        job_hash = hashlib.md5(norm.encode('utf-8')).hexdigest()
+        job_hash = hashlib.md5(norm.encode('utf-8'), usedforsecurity=False).hexdigest()
 
         conn = connect_database(self.db_path, timeout=10)
         cursor = conn.cursor()
@@ -3337,7 +3341,7 @@ class JobDatabase:
         try:
             for job in jobs:
                 norm = f"{normalize_for_hash(job.title)}|{normalize_for_hash(job.company)}|{normalize_for_hash(job.location)}|{user_id}"
-                job_hash = hashlib.md5(norm.encode('utf-8')).hexdigest()
+                job_hash = hashlib.md5(norm.encode('utf-8'), usedforsecurity=False).hexdigest()
                 cursor.execute('''
                     INSERT OR IGNORE INTO jobs
                     (job_hash, title, company, location, salary, link, description,
@@ -4175,7 +4179,7 @@ class JobDatabase:
             for id_, title, company, location, old_hash, user_id in rows:
                 # Recompute hash with user_id
                 norm = f"{normalize_for_hash(title)}|{normalize_for_hash(company)}|{normalize_for_hash(location)}|{user_id}"
-                new_hash = hashlib.md5(norm.encode('utf-8')).hexdigest()
+                new_hash = hashlib.md5(norm.encode('utf-8'), usedforsecurity=False).hexdigest()
                 if new_hash != old_hash:
                     try:
                         cursor.execute("UPDATE jobs SET job_hash = ? WHERE id = ?", (new_hash, id_))
@@ -6150,7 +6154,7 @@ class EnhancedJobScraper:
 
     def _card_job_hash(self, title: str, company: str, location: str) -> str:
         norm = f"{normalize_for_hash(title)}|{normalize_for_hash(company)}|{normalize_for_hash(location)}|{self.user_id}"
-        return hashlib.md5(norm.encode('utf-8')).hexdigest()
+        return hashlib.md5(norm.encode('utf-8'), usedforsecurity=False).hexdigest()
 
     def _filter_and_prioritize_cards(self, cards: List[Dict[str, Any]], term: str) -> List[Dict[str, Any]]:
         """Drop cards already in the user's DB, prioritize by title/location match, and cap detail fetches."""
@@ -7148,7 +7152,7 @@ class EnhancedJobScraper:
             norm_comp = normalize_for_hash(job.company)
             norm_loc = normalize_for_hash(job.location)
             norm = f"{norm_title}|{norm_comp}|{norm_loc}"
-            key = hashlib.md5(norm.encode('utf-8')).hexdigest()
+            key = hashlib.md5(norm.encode('utf-8'), usedforsecurity=False).hexdigest()
 
             # Fuzzy cross-board deduplication for same company + near-identical title
             matched_key = key if key in unique_jobs else None
@@ -12572,7 +12576,7 @@ def admin_upload_contacts():
                                 break
                     
                     if not processed_row.get('linkedin_url') and processed_row.get('email'):
-                        email_hash = hashlib.md5(str(processed_row['email']).lower().encode()).hexdigest()
+                        email_hash = hashlib.md5(str(processed_row['email']).lower().encode(), usedforsecurity=False).hexdigest()
                         processed_row['linkedin_url'] = f"csv-upload-{email_hash}"
 
                     if processed_row.get('full_name') or processed_row.get('email'):
@@ -13143,11 +13147,11 @@ def search_csv_repository_for_contacts(user_id: int, keywords: List[str]) -> int
                     if contact_data.get('full_name') or contact_data.get('email'):
                         if not contact_data.get('linkedin_url'):
                             if contact_data.get('email'):
-                                email_hash = hashlib.md5(contact_data['email'].lower().encode()).hexdigest()
+                                email_hash = hashlib.md5(contact_data['email'].lower().encode(), usedforsecurity=False).hexdigest()
                                 contact_data['linkedin_url'] = f"repo-{email_hash}"
                             else:
                                 unique_str = f"{contact_data.get('full_name')}-{contact_data.get('company')}"
-                                unique_hash = hashlib.md5(unique_str.encode()).hexdigest()
+                                unique_hash = hashlib.md5(unique_str.encode(), usedforsecurity=False).hexdigest()
                                 contact_data['linkedin_url'] = f"repo-noemail-{unique_hash}"
                         
                         contact_data['source'] = f'Repository: {filename}'
@@ -13263,7 +13267,7 @@ def add_contact():
     # Generate a placeholder LinkedIn URL if not provided (DB requires uniqueness)
     linkedin_url = data.get('linkedin_url')
     if not linkedin_url:
-        email_hash = hashlib.md5(data['email'].lower().encode()).hexdigest()
+        email_hash = hashlib.md5(data['email'].lower().encode(), usedforsecurity=False).hexdigest()
         linkedin_url = f"manual-entry-{email_hash}"
 
     contact_data = {
@@ -13336,7 +13340,7 @@ def import_contacts():
 
             if processed_row.get('full_name'):
                 if not processed_row.get('linkedin_url') and processed_row.get('email'):
-                    email_hash = hashlib.md5(processed_row['email'].lower().encode()).hexdigest()
+                    email_hash = hashlib.md5(processed_row['email'].lower().encode(), usedforsecurity=False).hexdigest()
                     processed_row['linkedin_url'] = f"csv-import-{email_hash}"
                 
                 processed_row['source'] = 'CSV Import'
@@ -13941,7 +13945,7 @@ def format_job_description_api(job_id):
             'formatted': {'summary': 'No detailed description available for this job.', 'sections': []},
         })
 
-    cache_key = hashlib.md5(raw_description.encode('utf-8')).hexdigest()
+    cache_key = hashlib.md5(raw_description.encode('utf-8'), usedforsecurity=False).hexdigest()
     with _JD_FORMAT_CACHE_LOCK:
         cached = _JD_FORMAT_CACHE.get(cache_key)
     if cached is not None:

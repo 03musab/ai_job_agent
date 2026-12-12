@@ -22,6 +22,7 @@ import os
 import sqlite3
 import threading
 import time
+import urllib.parse
 import urllib.request
 from collections import Counter
 from pathlib import Path
@@ -806,6 +807,14 @@ def _merge_ats_rows(*sources: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return list(by_email.values()) + no_email
 
 
+def _validate_http_url(url: str) -> str:
+    """Reject non-http(s) URL schemes (e.g. file://, ftp://) before outbound urllib fetches."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"Unsupported URL scheme or host for outbound fetch: {parsed.scheme!r}")
+    return url
+
+
 def _fetch_ats_rows(
     remote_url: Optional[str] = None,
     admin_key: Optional[str] = None,
@@ -827,11 +836,12 @@ def _fetch_ats_rows(
     remote_rows: List[Dict[str, Any]] = []
     if url and key:
         try:
+            _validate_http_url(url)
             req = urllib.request.Request(
                 url,
                 headers={"X-Admin-Key": key, "Accept": "application/json", "User-Agent": "AIJobSnap-AdminAnalytics/1.0"},
             )
-            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # nosec B310
                 if resp.status == 200:
                     payload = json.loads(resp.read().decode("utf-8"))
                     leads = payload.get("leads") if isinstance(payload, dict) else None
@@ -1015,8 +1025,10 @@ def aggregate_social_section(
     ig_uid = (os.environ.get("IG_USER_ID") or "").strip()
     if ig_token and ig_uid:
         try:
-            url = f"https://graph.facebook.com/v21.0/{ig_uid}?fields=username,followers_count,media_count&access_token={ig_token}"
-            with urllib.request.urlopen(url, timeout=3.0) as resp:
+            url = _validate_http_url(
+                f"https://graph.facebook.com/v21.0/{ig_uid}?fields=username,followers_count,media_count&access_token={ig_token}"
+            )
+            with urllib.request.urlopen(url, timeout=3.0) as resp:  # nosec B310
                 if resp.status == 200:
                     ig_data = json.loads(resp.read().decode("utf-8"))
                     followers = int(ig_data.get("followers_count") or 0)
@@ -1036,8 +1048,10 @@ def aggregate_social_section(
     th_token = (os.environ.get("THREADS_ACCESS_TOKEN") or "").strip()
     if th_token:
         try:
-            url = f"https://graph.threads.net/v1.0/me/threads?fields=id,timestamp&limit=25&access_token={th_token}"
-            with urllib.request.urlopen(url, timeout=3.0) as resp:
+            url = _validate_http_url(
+                f"https://graph.threads.net/v1.0/me/threads?fields=id,timestamp&limit=25&access_token={th_token}"
+            )
+            with urllib.request.urlopen(url, timeout=3.0) as resp:  # nosec B310
                 if resp.status == 200:
                     th_data = json.loads(resp.read().decode("utf-8"))
                     posts = th_data.get("data") or []
