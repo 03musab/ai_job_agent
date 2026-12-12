@@ -578,8 +578,22 @@ html:not(.dark) .text-slate-400 {
 }
 
 /* ==========================================================================
-   Global Mobile Responsiveness & Touch Ergonomics
+   Global Mobile Responsiveness, Safe-Area Shell & Touch Ergonomics
    ========================================================================== */
+:root {
+    --mobile-tabbar-height: calc(64px + env(safe-area-inset-bottom, 0px));
+}
+
+@media (min-width: 768px) {
+    :root {
+        --mobile-tabbar-height: 0px;
+    }
+}
+
+html.mobile-keyboard-open {
+    --mobile-tabbar-height: 0px;
+}
+
 .no-scrollbar {
     -ms-overflow-style: none;
     scrollbar-width: none;
@@ -588,11 +602,58 @@ html:not(.dark) .text-slate-400 {
     display: none;
 }
 
-.pb-safe {
-    padding-bottom: max(1rem, env(safe-area-inset-bottom));
+.pt-safe-top {
+    padding-top: env(safe-area-inset-top, 0px);
 }
 
-@media (max-width: 639px) {
+.pb-safe {
+    padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px));
+}
+
+.pb-mobile-nav {
+    padding-bottom: calc(var(--mobile-tabbar-height) + 16px);
+}
+
+.mobile-floating-pagination {
+    bottom: calc(var(--mobile-tabbar-height) + 10px);
+}
+
+@media (min-width: 768px) {
+    .mobile-floating-pagination {
+        bottom: 1.25rem;
+    }
+}
+
+.mobile-sheet-handle {
+    width: 40px;
+    height: 4px;
+    border-radius: 9999px;
+    background-color: var(--border-outline);
+    opacity: 0.7;
+}
+
+.mobile-sheet-panel {
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+}
+
+html.mobile-sheet-open,
+html.mobile-sheet-open body {
+    overflow: hidden !important;
+    overscroll-behavior: none;
+}
+
+html.mobile-sheet-open #snapDockRoot {
+    opacity: 0;
+    pointer-events: none;
+}
+
+html.mobile-keyboard-open #mobile-bottom-nav {
+    transform: translateY(120%);
+    pointer-events: none;
+}
+
+@media (max-width: 767px) {
     html,
     body {
         max-width: 100vw;
@@ -610,21 +671,18 @@ html:not(.dark) .text-slate-400 {
     [role="button"] {
         touch-action: manipulation;
     }
-}
 
-@supports (-webkit-touch-callout: none) {
-    @media (max-width: 639px) {
-        input[type="text"],
-        input[type="email"],
-        input[type="password"],
-        input[type="search"],
-        input[type="url"],
-        input[type="number"],
-        input[type="tel"],
-        select,
-        textarea {
-            font-size: 16px !important;
-        }
+    input[type="text"],
+    input[type="email"],
+    input[type="password"],
+    input[type="search"],
+    input[type="url"],
+    input[type="number"],
+    input[type="tel"],
+    input:not([type]),
+    select,
+    textarea {
+        font-size: 16px !important;
     }
 }
 

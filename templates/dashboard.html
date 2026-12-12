@@ -2,17 +2,57 @@
 {% block content %}
 
 <div id="dashboard-content" class="flex-1 flex flex-col h-full w-full"
-     x-data="{ 
+     x-data="{
          sidebarExpanded: window.innerWidth >= 1024,
          sidebarAnimating: false,
+         mobileSheetTab: 'scan',
+         initialTotalJobs: {{ (global_total_jobs | default(total_jobs) | default(0)) | int }},
+         init() {
+             try {
+                 const params = new URLSearchParams(window.location.search);
+                 if (params.get('open_scan') === '1') {
+                     const requestedTab = params.get('scan_tab') || 'scan';
+                     params.delete('open_scan');
+                     params.delete('scan_tab');
+                     const qs = params.toString();
+                     const cleanUrl = window.location.pathname + (qs ? ('?' + qs) : '') + window.location.hash;
+                     window.history.replaceState({}, '', cleanUrl);
+                     this.$nextTick(() => this.openScanSheet(requestedTab));
+                 }
+             } catch (e) {}
+         },
+         openScanSheet(tab = 'scan') {
+             this.mobileSheetTab = ['scan', 'presets', 'alerts'].includes(tab) ? tab : 'scan';
+             this.toggleSidebar(true);
+             if (window.innerWidth < 1024 && typeof window.lockMobileScroll === 'function') {
+                 window.lockMobileScroll();
+             }
+         },
+         closeScanSheet() {
+             this.toggleSidebar(false);
+             if (typeof window.releaseMobileScrollLock === 'function') {
+                 window.releaseMobileScrollLock();
+             }
+         },
          toggleSidebar(val) {
-             this.sidebarExpanded = (val !== undefined) ? val : !this.sidebarExpanded;
+             const next = (val !== undefined) ? val : !this.sidebarExpanded;
+             this.sidebarExpanded = next;
+             if (window.innerWidth < 1024) {
+                 if (next && typeof window.lockMobileScroll === 'function') {
+                     window.lockMobileScroll();
+                 } else if (!next && typeof window.releaseMobileScrollLock === 'function') {
+                     window.releaseMobileScrollLock();
+                 }
+             }
              this.sidebarAnimating = true;
              clearTimeout(this._sidebarTimer);
              this._sidebarTimer = setTimeout(() => { this.sidebarAnimating = false; }, 320);
          }
      }"
-     @keydown.window.escape="if (sidebarExpanded) toggleSidebar(false)">
+     @jobsnap:open-scan-sheet.window="openScanSheet(($event.detail && $event.detail.tab) || 'scan')"
+     @jobsnap:close-sheets.window="if (window.innerWidth < 1024) closeScanSheet()"
+     @resize.window="if (window.innerWidth >= 1024 && typeof window.releaseMobileScrollLock === 'function') window.releaseMobileScrollLock()"
+     @keydown.window.escape="if (sidebarExpanded) closeScanSheet()">
     <!-- Main Workspace Grid (Responsive Collapsible Rail Sidebar & Feed) -->
     <div class="flex-1 flex flex-col lg:flex-row h-full w-full">
         
@@ -35,6 +75,116 @@
                         </p>
                     </div>
                 </div>
+
+                <!-- 1b. Adaptive Mobile Scan Jobs Launchpad & Inline Hero Progress (< lg only) -->
+                {% if current_user.role != 'recruiter' %}
+                {% set _dash_total_jobs = (global_total_jobs | default(total_jobs) | default(0)) | int %}
+                <div class="lg:hidden space-y-2.5">
+                    {% if _dash_total_jobs == 0 %}
+                    <!-- First-Time User Full Launchpad Card (collapses to slim bar once scanned) -->
+                    <section id="mobile-scan-launchpad-full"
+                             x-show="!($store.scanState && $store.scanState.hasScannedBefore)"
+                             aria-label="Scan Jobs Launchpad"
+                             class="rounded-2xl border border-primary/35 bg-surface p-4 shadow-xs space-y-3">
+                        <div class="flex items-start justify-between gap-3">
+                            <div class="flex items-start gap-2.5 min-w-0">
+                                <div class="w-10 h-10 rounded-xl bg-primary/15 border border-primary/30 text-primary flex items-center justify-center shrink-0">
+                                    <span class="material-symbols-outlined text-[22px]">radar</span>
+                                </div>
+                                <div class="min-w-0">
+                                    <h2 class="font-headline-md text-[15px] font-bold text-on-surface leading-snug">
+                                        Scan Fresh Jobs in 10 Seconds
+                                    </h2>
+                                    <p class="font-body-sm text-[12px] text-on-surface-variant leading-relaxed mt-0.5">
+                                        Pull live openings matched to your resume with Quick (~10s) or Deep (~35s) radar.
+                                    </p>
+                                </div>
+                            </div>
+                            <span class="font-data-mono text-[10px] px-2 py-0.5 rounded-full border font-bold uppercase shrink-0 tabular-nums"
+                                  :class="($store.scanState && $store.scanState.active)
+                                      ? 'bg-primary/15 text-primary border-primary/35'
+                                      : (($store.scanState && $store.scanState.cooldownRemaining > 0)
+                                          ? 'bg-tertiary-container text-on-tertiary-container border-tertiary/40'
+                                          : 'bg-primary/10 text-primary border-primary/25')"
+                                  x-text="($store.scanState && $store.scanState.active)
+                                      ? (($store.scanState.progress || 0) + '%')
+                                      : (($store.scanState && $store.scanState.cooldownRemaining > 0)
+                                          ? ('Wait ' + $store.scanState.cooldownRemaining + 's')
+                                          : 'Ready')">Ready</span>
+                        </div>
+                        <div class="flex items-stretch gap-2">
+                            <button type="button"
+                                    @click="openScanSheet('scan')"
+                                    class="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-primary text-on-primary hover:bg-emerald-600 font-semibold text-[13.5px] flex items-center justify-center gap-1.5 shadow-xs transition-all active:scale-[0.98] cursor-pointer">
+                                <span class="material-symbols-outlined text-[18px]">radar</span>
+                                <span>Scan Jobs Now</span>
+                            </button>
+                            <button type="button"
+                                    @click="openScanSheet('presets')"
+                                    class="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-surface-container border border-outline-variant text-on-surface font-semibold text-[12.5px] flex items-center justify-center gap-1 transition-all active:scale-[0.98] cursor-pointer shrink-0">
+                                <span class="material-symbols-outlined text-[17px] text-secondary">bookmarks</span>
+                                <span>Presets</span>
+                            </button>
+                        </div>
+                    </section>
+                    {% endif %}
+
+                    <!-- Returning User Slim Status Bar (shown immediately if jobs > 0, or after first scan) -->
+                    <section id="mobile-scan-launchpad-slim"
+                             {% if _dash_total_jobs == 0 %}x-show="$store.scanState && $store.scanState.hasScannedBefore" x-cloak{% endif %}
+                             aria-label="Quick Scan Status Bar"
+                             class="rounded-2xl border border-outline-variant bg-surface px-3 py-2 shadow-2xs flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-2 min-w-0">
+                            <span class="w-2.5 h-2.5 rounded-full shrink-0"
+                                  :class="($store.scanState && $store.scanState.active)
+                                      ? 'bg-primary animate-pulse'
+                                      : (($store.scanState && $store.scanState.cooldownRemaining > 0)
+                                          ? 'bg-tertiary'
+                                          : 'bg-primary')"></span>
+                            <div class="min-w-0">
+                                <p class="font-data-mono text-[11px] font-bold text-on-surface truncate tabular-nums"
+                                   x-text="($store.scanState && $store.scanState.active)
+                                       ? ('Scanning ' + ($store.scanState.progress || 0) + '%')
+                                       : (($store.scanState && $store.scanState.cooldownRemaining > 0)
+                                           ? ('Cooldown ' + $store.scanState.cooldownRemaining + 's')
+                                           : 'Job Radar Ready')">Job Radar Ready</p>
+                                <p class="font-body-sm text-[10.5px] text-on-surface-variant truncate">Tap to run Quick or Deep scan</p>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            <button type="button"
+                                    @click="openScanSheet('presets')"
+                                    class="min-h-[40px] px-2.5 py-1.5 rounded-xl bg-surface-container border border-outline-variant text-on-surface text-[11.5px] font-semibold flex items-center gap-1 cursor-pointer active:scale-95 transition-transform">
+                                <span class="material-symbols-outlined text-[15px] text-secondary">bookmarks</span>
+                                <span>{{ saved_profiles | length if saved_profiles else 0 }}</span>
+                            </button>
+                            <button type="button"
+                                    @click="openScanSheet('scan')"
+                                    class="min-h-[40px] px-3 py-1.5 rounded-xl bg-primary text-on-primary hover:bg-emerald-600 text-[12px] font-semibold flex items-center gap-1 shadow-xs cursor-pointer active:scale-95 transition-transform">
+                                <span class="material-symbols-outlined text-[16px]">radar</span>
+                                <span>Scan Jobs</span>
+                            </button>
+                        </div>
+                    </section>
+
+                    <!-- Always-Visible Inline Live Progress Card (stays visible when Scan Sheet closes) -->
+                    <div id="hero-progress-container"
+                         class="hidden rounded-2xl border border-primary/35 bg-surface p-3.5 shadow-xs space-y-2">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="font-data-mono text-[10.5px] text-primary uppercase tracking-wider font-bold flex items-center gap-1.5">
+                                <span class="w-2 h-2 rounded-full bg-primary animate-pulse"></span>
+                                <span>Scanning Live Jobs</span>
+                            </span>
+                            <span id="hero-progress-percentage" class="font-data-mono text-[11.5px] font-bold text-primary tabular-nums">0%</span>
+                        </div>
+                        <div class="w-full bg-surface-container-high rounded-full h-2 overflow-hidden">
+                            <div id="hero-progress-bar" class="bg-primary h-full rounded-full transition-all duration-500 ease-out" style="width: 0%;"></div>
+                        </div>
+                        <p id="hero-progress-status" class="font-data-mono text-[11px] text-on-surface-variant truncate">Initializing job search...</p>
+                        <div id="hero-progress-error" class="hidden text-[11.5px] text-error bg-error/10 border border-error/30 rounded-xl p-2 font-data-mono"></div>
+                    </div>
+                </div>
+                {% endif %}
 
                 <!-- 2. Master Search & Filter Control Bar (Single, Unified, Non-Duplicated) -->
                 {% include "partials/_filters.html" %}
@@ -377,7 +527,7 @@
                     <div id="floating-pagination-wrapper"
                          x-data="floatingPaginationController()"
                          x-init="initController()"
-                         class="pointer-events-none fixed bottom-3 sm:bottom-5 left-0 right-0 z-40 flex justify-center items-center px-2.5 workspace-sync-transition"
+                         class="mobile-floating-pagination pointer-events-none fixed left-0 right-0 z-40 flex justify-center items-center px-2.5 workspace-sync-transition"
                          :style="(sidebarExpanded && window.innerWidth >= 1024) ? 'padding-left: 320px;' : (window.innerWidth >= 1024 ? 'padding-left: 72px;' : 'padding-left: 10px; padding-right: 10px;')"
                          :class="{
                              'opacity-100 translate-y-0': isVisible && !isDocked,
@@ -730,22 +880,29 @@
         let eventSource = null;
         let pollTimer = null;
 
-        const cooldownState = {
+        const scanStore = window.JobSnapScanStore;
+        const cooldownState = scanStore ? scanStore.state : {
             active: false,
             cooldownUntilMs: 0,
             cooldownTotalSec: 0,
+            cooldownRemaining: 0,
             completedCount: 0,
             nextCooldownSec: IS_ADMIN_USER ? 0 : 120,
-            tickInterval: null
+            hasScannedBefore: false
         };
 
         function getCooldownRemainingSec() {
+            if (scanStore) return scanStore.getCooldownRemainingSec();
             if (IS_ADMIN_USER || !cooldownState.cooldownUntilMs) return 0;
             const diffMs = cooldownState.cooldownUntilMs - Date.now();
             return diffMs > 0 ? Math.ceil(diffMs / 1000) : 0;
         }
 
         function saveCooldownCache() {
+            if (scanStore) {
+                scanStore.saveCache();
+                return;
+            }
             try {
                 localStorage.setItem(COOLDOWN_STORAGE_KEY, JSON.stringify({
                     cooldownUntilMs: cooldownState.cooldownUntilMs,
@@ -757,6 +914,10 @@
         }
 
         function loadCooldownCache() {
+            if (scanStore) {
+                scanStore.hydrateFromCache();
+                return;
+            }
             try {
                 const cached = JSON.parse(localStorage.getItem(COOLDOWN_STORAGE_KEY) || '{}');
                 if (cached.cooldownUntilMs && cached.cooldownUntilMs > Date.now()) {
@@ -774,6 +935,11 @@
 
         function applyServerCooldown(data) {
             if (!data || typeof data !== 'object') return;
+            if (scanStore) {
+                scanStore.applyServerCooldown(data);
+                renderCooldownUI();
+                return;
+            }
             if (typeof data.active === 'boolean') {
                 cooldownState.active = data.active;
             }
@@ -868,22 +1034,33 @@
         }
 
         function startCooldownTicker() {
-            if (window._jobsnapCooldownInterval) {
-                clearInterval(window._jobsnapCooldownInterval);
+            if (window._jobsnapDashScanListener) {
+                window.removeEventListener('jobsnap:scan-state-changed', window._jobsnapDashScanListener);
             }
-            window._jobsnapCooldownInterval = setInterval(() => {
-                const rem = getCooldownRemainingSec();
-                if (rem <= 0 && cooldownState.cooldownUntilMs > 0) {
-                    cooldownState.cooldownUntilMs = 0;
-                    cooldownState.cooldownTotalSec = 0;
-                    saveCooldownCache();
+            window._jobsnapDashScanListener = () => renderCooldownUI();
+            window.addEventListener('jobsnap:scan-state-changed', window._jobsnapDashScanListener);
+            if (!scanStore) {
+                if (window._jobsnapCooldownInterval) {
+                    clearInterval(window._jobsnapCooldownInterval);
                 }
-                renderCooldownUI();
-            }, 500);
-            cooldownState.tickInterval = window._jobsnapCooldownInterval;
+                window._jobsnapCooldownInterval = setInterval(() => {
+                    const rem = getCooldownRemainingSec();
+                    if (rem <= 0 && cooldownState.cooldownUntilMs > 0) {
+                        cooldownState.cooldownUntilMs = 0;
+                        cooldownState.cooldownTotalSec = 0;
+                        saveCooldownCache();
+                    }
+                    renderCooldownUI();
+                }, 500);
+            }
         }
 
         async function syncCooldownFromServer() {
+            if (scanStore) {
+                await scanStore.syncFromServer(true);
+                renderCooldownUI();
+                return;
+            }
             try {
                 const res = await fetch('/api/scrape_cooldown', { headers: { 'Accept': 'application/json' } });
                 if (res.ok) {
@@ -905,6 +1082,12 @@
         }
 
         function resetProgressBar(statusText = 'Initializing job search...') {
+            if (scanStore) {
+                scanStore.setScanning({ active: true, progress: 5, statusText });
+            }
+            if (window.innerWidth < 1024) {
+                window.dispatchEvent(new CustomEvent('jobsnap:close-sheets'));
+            }
             if (els.progress.container) {
                 els.progress.container.classList.remove('hidden');
                 if (els.progress.bar) els.progress.bar.style.width = '5%';
@@ -936,6 +1119,9 @@
 
         function updateProgressUI(percent, message) {
             const safePct = Math.max(0, Math.min(100, Number(percent) || 0));
+            if (scanStore) {
+                scanStore.setScanning({ active: true, progress: safePct, statusText: message || '' });
+            }
             if (els.progress.bar) els.progress.bar.style.width = `${safePct}%`;
             if (els.progress.pct) els.progress.pct.textContent = `${safePct}%`;
             if (els.progress.status && message) els.progress.status.textContent = message;
@@ -969,6 +1155,9 @@
         function handleSearchError(msg, isCooldownError = false) {
             stopActiveStreams();
             cooldownState.active = false;
+            if (scanStore) {
+                scanStore.setScanning({ active: false, progress: 0, statusText: '' });
+            }
             renderCooldownUI();
 
             if (els.progress.status) {
@@ -997,6 +1186,10 @@
         function handleScanSuccess(payload) {
             stopActiveStreams();
             cooldownState.active = false;
+            if (scanStore) {
+                scanStore.markScanned();
+                scanStore.setScanning({ active: false, progress: 100, statusText: 'Scan complete' });
+            }
 
             const fallbackNextSec = IS_ADMIN_USER ? 0 : ((cooldownState.completedCount === 0) ? 120 : 180);
             const hasServerCd = payload && typeof payload.cooldown_seconds === 'number';

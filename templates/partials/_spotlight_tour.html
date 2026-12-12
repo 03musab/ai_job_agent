@@ -687,6 +687,7 @@
         align-items: flex-end;
         gap: 10px;
         pointer-events: none;
+        transition: opacity 160ms ease, bottom 200ms ease;
     }
 
     #snapDockRoot > * {
@@ -1138,10 +1139,13 @@
         100% { transform: scale(1) translateY(0); }
     }
 
-    @media (max-width: 639px) {
+    @media (max-width: 767px) {
         #snapDockRoot {
             right: 12px;
-            bottom: 12px;
+            bottom: calc(var(--mobile-tabbar-height, 0px) + 12px);
+        }
+        #snapChatPanel {
+            max-height: calc(100dvh - var(--mobile-tabbar-height, 0px) - 72px);
         }
         #snapDockButton,
         #snapDockButton svg {
@@ -1642,7 +1646,7 @@
         {
             page: '/dashboard',
             pageLabel: 'Job Matches (1/3)',
-            selectors: ['#seeker-scraper-card', '#seeker-mini-rail', '#seeker-workspace-sidebar'],
+            selectors: ['#mobile-scan-launchpad-full', '#mobile-scan-launchpad-slim', '#seeker-scraper-card', '#seeker-mini-rail', '#seeker-workspace-sidebar'],
             tag: 'AUTOMATION RAIL',
             text: 'Run the Automated Job Scraper, Saved Presets, and Email Alerts.',
             sub: 'Scrape fresh postings into your workspace, save 1-click search presets, and schedule daily job digests.',

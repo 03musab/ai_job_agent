@@ -1,0 +1,375 @@
+"""
+Phase 1 Playwright Mobile Viewport Verification Suite (360x800, 390x844, 430x932).
+
+Boots the Flask app on an ephemeral localhost port backed by an isolated temp SQLite DB
+and verifies real browser layout & interaction invariants across iPhone and Android sizes:
+1. Zero horizontal overflow (scrollWidth <= innerWidth) across /dashboard, /outreach_studio,
+   /learning_path, /profile at 360px, 390px, and 430px.
+2. Tapping center Scan opens Scan Jobs Bottom Sheet; focusing #search_terms enforces
+   computed fontSize >= 16px and hides #mobile-bottom-nav via html.mobile-keyboard-open.
+3. Visiting /dashboard?open_scan=1 opens the Scan Sheet and strips ?open_scan=1 from the URL.
+4. Navigating via spaNavigate while a sheet is open resets body scroll lock.
+5. Toggling dark mode syncs <meta name="theme-color"> (#faf8f5 <-> #090a0f).
+6. Zero bounding-box overlap between #mobile-bottom-nav and #snapDockRoot.
+7. Global scanState store reflects cooldown/active status on non-dashboard routes (/profile).
+"""
+
+from __future__ import annotations
+
+import os
+import site
+import socket
+import sqlite3
+import sys
+import threading
+import time
+
+# Allow .venv (Python 3.12) to import Playwright from user site-packages when installed there
+_user_site = site.getusersitepackages()
+if _user_site and os.path.isdir(_user_site) and _user_site not in sys.path:
+    sys.path.append(_user_site)
+
+import pytest
+from werkzeug.security import generate_password_hash
+from werkzeug.serving import make_server
+
+playwright_sync = pytest.importorskip("playwright.sync_api")
+
+
+def _find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture(scope="module")
+def live_mobile_server(tmp_path_factory):
+    import app as app_module
+
+    tmp_dir = tmp_path_factory.mktemp("pw_mobile")
+    jobs_db = str(tmp_dir / "pw_jobs.db")
+    outreach_db = str(tmp_dir / "pw_outreach.db")
+
+    orig_job_db = app_module.JobDatabase
+    orig_out_db = app_module.OutreachDatabase
+
+    jdb = orig_job_db(db_path=jobs_db)
+    orig_out_db(db_path=outreach_db)
+
+    seeker_id = jdb.add_user(
+        "pw_seeker",
+        generate_password_hash("Password123!"),
+        role="seeker",
+        email="pw_seeker@example.com",
+        is_pro=False,
+    )
+    conn = sqlite3.connect(jobs_db)
+    try:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "account_status" in cols:
+            conn.execute("UPDATE users SET account_status = 'active' WHERE id = ?", (seeker_id,))
+        if "onboarding_completed" in cols:
+            conn.execute("UPDATE users SET onboarding_completed = 1 WHERE id = ?", (seeker_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Seed one sample job so dashboard cards also render realistically
+    job = app_module.Job(
+        title="Senior Full-Stack AI Engineer",
+        company="Stripe Press Labs",
+        location="Remote / Bengaluru",
+        salary="₹28L - ₹36L",
+        link="https://example.com/jobs/101",
+        description="Build modern AI products and mobile-first workflows.",
+        keywords=["Python", "Flask", "Alpine.js"],
+        skills=["Python", "Tailwind", "SQL"],
+        experience="2-5 yrs",
+        job_type="Full-time",
+        posted_date="Today",
+        source="JobSnap",
+        relevance_score=93.0,
+        deadline="",
+    )
+    jdb.add_job(job, user_id=seeker_id, sync_calendar=False)
+
+    app_module.JobDatabase = lambda *a, **kw: orig_job_db(db_path=jobs_db)
+    app_module.OutreachDatabase = lambda *a, **kw: orig_out_db(db_path=outreach_db)
+
+    port = _find_free_port()
+    server = make_server("127.0.0.1", port, app_module.app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    base_url = f"http://127.0.0.1:{port}"
+    # Wait until server responds
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                break
+        except OSError:
+            time.sleep(0.1)
+
+    try:
+        yield {"base_url": base_url, "username": "pw_seeker", "password": "Password123!"}
+    finally:
+        server.shutdown()
+        app_module.JobDatabase = orig_job_db
+        app_module.OutreachDatabase = orig_out_db
+
+
+@pytest.fixture(scope="module")
+def pw_browser():
+    with playwright_sync.sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            yield browser
+        finally:
+            browser.close()
+
+
+def _login_mobile_context(browser, base_url: str, username: str, password: str, width: int, height: int):
+    context = browser.new_context(
+        viewport={"width": width, "height": height},
+        is_mobile=True,
+        has_touch=True,
+    )
+    page = context.new_page()
+    page.goto(f"{base_url}/login", wait_until="domcontentloaded")
+    page.fill('input[name="username"]', username)
+    page.fill('input[name="password"]', password)
+    with page.expect_navigation(wait_until="domcontentloaded"):
+        page.click('button[type="submit"]')
+    page.wait_for_selector("#mobile-bottom-nav", timeout=8000)
+    return context, page
+
+
+@pytest.mark.parametrize("width,height", [(360, 800), (390, 844), (430, 932)])
+def test_auth_signin_and_signup_mobile_ergonomics(live_mobile_server, pw_browser, width, height):
+    base_url = live_mobile_server["base_url"]
+    context = pw_browser.new_context(
+        viewport={"width": width, "height": height},
+        is_mobile=True,
+        has_touch=True,
+    )
+    page = context.new_page()
+    try:
+        page.goto(f"{base_url}/login", wait_until="domcontentloaded")
+        page.wait_for_timeout(250)
+
+        # Sign In view: zero overflow, 16px inputs, >=44px primary buttons & eye toggle, light theme-color
+        signin_metrics = page.evaluate(
+            """() => {
+                const userInput = document.querySelector('input[name="username"]');
+                const passInput = document.getElementById('loginPassword');
+                const eyeBtn = document.querySelector('#signInSection .pw-eye-btn');
+                const loginBtn = document.getElementById('submitSignInBtn');
+                const googleBtn = document.getElementById('googleLoginLink');
+                const themeMeta = document.querySelector('meta[name="theme-color"]')?.getAttribute('content');
+                return {
+                    scrollWidth: document.documentElement.scrollWidth,
+                    innerWidth: window.innerWidth,
+                    userFont: userInput ? parseFloat(getComputedStyle(userInput).fontSize) : 0,
+                    passFont: passInput ? parseFloat(getComputedStyle(passInput).fontSize) : 0,
+                    eyeH: eyeBtn ? eyeBtn.getBoundingClientRect().height : 0,
+                    loginH: loginBtn ? loginBtn.getBoundingClientRect().height : 0,
+                    googleH: googleBtn ? googleBtn.getBoundingClientRect().height : 0,
+                    themeMeta
+                };
+            }"""
+        )
+        assert signin_metrics["scrollWidth"] <= signin_metrics["innerWidth"], signin_metrics
+        assert signin_metrics["userFont"] >= 16.0, signin_metrics
+        assert signin_metrics["passFont"] >= 16.0, signin_metrics
+        assert signin_metrics["eyeH"] >= 44.0, signin_metrics
+        assert signin_metrics["loginH"] >= 44.0, signin_metrics
+        assert signin_metrics["googleH"] >= 44.0, signin_metrics
+        assert signin_metrics["themeMeta"] == "#ffffff", signin_metrics
+
+        # Switch to Create Account (Sign Up) via mobile segmented tab
+        page.click("#mobileBtnRegister")
+        page.wait_for_timeout(250)
+        signup_metrics = page.evaluate(
+            """() => {
+                const sec = document.getElementById('signUpSection');
+                const emailInput = document.getElementById('registerEmail');
+                const passInput = document.getElementById('registerPassword');
+                const submitBtn = document.getElementById('submitSignUpBtn');
+                return {
+                    active: Boolean(sec && sec.classList.contains('auth-panel-active')),
+                    scrollWidth: document.documentElement.scrollWidth,
+                    innerWidth: window.innerWidth,
+                    emailFont: emailInput ? parseFloat(getComputedStyle(emailInput).fontSize) : 0,
+                    passFont: passInput ? parseFloat(getComputedStyle(passInput).fontSize) : 0,
+                    submitH: submitBtn ? submitBtn.getBoundingClientRect().height : 0
+                };
+            }"""
+        )
+        assert signup_metrics["active"] is True, signup_metrics
+        assert signup_metrics["scrollWidth"] <= signup_metrics["innerWidth"], signup_metrics
+        assert signup_metrics["emailFont"] >= 16.0, signup_metrics
+        assert signup_metrics["passFont"] >= 16.0, signup_metrics
+        assert signup_metrics["submitH"] >= 44.0, signup_metrics
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("width,height", [(360, 800), (390, 844), (430, 932)])
+def test_zero_horizontal_overflow_across_mobile_viewports(live_mobile_server, pw_browser, width, height):
+    base_url = live_mobile_server["base_url"]
+    context, page = _login_mobile_context(
+        pw_browser, base_url, live_mobile_server["username"], live_mobile_server["password"], width, height
+    )
+    try:
+        routes = ["/dashboard", "/outreach_studio", "/learning_path", "/profile"]
+        for route in routes:
+            page.goto(f"{base_url}{route}", wait_until="domcontentloaded")
+            page.wait_for_timeout(350)
+            metrics = page.evaluate(
+                """() => ({
+                    scrollWidth: document.documentElement.scrollWidth,
+                    innerWidth: window.innerWidth
+                })"""
+            )
+            assert metrics["scrollWidth"] <= metrics["innerWidth"], (
+                f"Horizontal overflow on {route} at {width}x{height}: "
+                f"scrollWidth={metrics['scrollWidth']} > innerWidth={metrics['innerWidth']}"
+            )
+    finally:
+        context.close()
+
+
+def test_mobile_scan_sheet_keyboard_spa_theme_and_snapy_clearance(live_mobile_server, pw_browser):
+    base_url = live_mobile_server["base_url"]
+    context, page = _login_mobile_context(
+        pw_browser, base_url, live_mobile_server["username"], live_mobile_server["password"], 390, 844
+    )
+    try:
+        page.goto(f"{base_url}/dashboard", wait_until="domcontentloaded")
+        page.wait_for_selector("#mobile-tab-scan-btn", timeout=8000)
+        page.wait_for_timeout(300)
+
+        # 1. Verify zero bounding-box overlap between #mobile-bottom-nav and #snapDockRoot
+        overlap = page.evaluate(
+            """() => {
+                const nav = document.getElementById('mobile-bottom-nav');
+                const dock = document.getElementById('snapDockRoot');
+                if (!nav) return { error: 'missing nav' };
+                const nr = nav.getBoundingClientRect();
+                if (!dock || getComputedStyle(dock).display === 'none') {
+                    return { navTop: nr.top, dockBottom: null, overlaps: false };
+                }
+                const dr = dock.getBoundingClientRect();
+                const overlaps = dr.bottom > nr.top + 1;
+                return { navTop: nr.top, dockBottom: dr.bottom, overlaps };
+            }"""
+        )
+        assert not overlap.get("error"), overlap
+        assert overlap["overlaps"] is False, f"Snapy dock overlaps bottom nav: {overlap}"
+
+        # 2. Tap center Scan button -> opens Scan Jobs Bottom Sheet & locks body scroll
+        page.click("#mobile-tab-scan-btn")
+        page.wait_for_timeout(300)
+        sheet_state = page.evaluate(
+            """() => {
+                const sheet = document.getElementById('seeker-scan-sheet');
+                const rect = sheet ? sheet.getBoundingClientRect() : null;
+                return {
+                    visible: Boolean(sheet && getComputedStyle(sheet).display !== 'none' && rect && rect.height > 100),
+                    locked: document.documentElement.classList.contains('mobile-sheet-open')
+                };
+            }"""
+        )
+        assert sheet_state["visible"] is True, f"Scan sheet did not open: {sheet_state}"
+        assert sheet_state["locked"] is True, f"Scroll lock not applied: {sheet_state}"
+
+        # 3. Focus #search_terms -> fontSize >= 16px & html.mobile-keyboard-open hides bottom nav
+        page.focus("#search_terms")
+        page.wait_for_timeout(200)
+        kb_state = page.evaluate(
+            """() => {
+                const input = document.getElementById('search_terms');
+                const nav = document.getElementById('mobile-bottom-nav');
+                const fontSize = input ? parseFloat(getComputedStyle(input).fontSize) : 0;
+                const kbOpen = document.documentElement.classList.contains('mobile-keyboard-open');
+                const navTransform = nav ? getComputedStyle(nav).transform : '';
+                return { fontSize, kbOpen, navTransform };
+            }"""
+        )
+        assert kb_state["fontSize"] >= 16.0, f"Input font size < 16px: {kb_state}"
+        assert kb_state["kbOpen"] is True, f"Keyboard class not toggled on focus: {kb_state}"
+        assert kb_state["navTransform"] != "none", f"Bottom nav was not translated offscreen: {kb_state}"
+
+        # Blur input to restore bottom nav
+        page.evaluate("document.activeElement && document.activeElement.blur()")
+        page.wait_for_timeout(200)
+
+        # 4. Navigate via spaNavigate while Scan Sheet is open -> scroll lock MUST reset
+        page.evaluate("window.spaNavigate('/profile', true)")
+        page.wait_for_timeout(500)
+        after_spa = page.evaluate(
+            """() => ({
+                pathname: window.location.pathname,
+                sheetLocked: document.documentElement.classList.contains('mobile-sheet-open'),
+                bodyOverflow: document.body.style.overflow
+            })"""
+        )
+        assert after_spa["pathname"] == "/profile"
+        assert after_spa["sheetLocked"] is False, f"Scroll lock leaked after spaNavigate: {after_spa}"
+        assert after_spa["bodyOverflow"] == "", f"body.style.overflow leaked after spaNavigate: {after_spa}"
+
+        # 5. Global scanState store reflects state on /profile (non-dashboard page)
+        tab_cooldown_text = page.evaluate(
+            """() => {
+                window.JobSnapScanStore.applyServerCooldown({ active: false, cooldown_remaining: 42, cooldown_seconds: 120, completed_count: 1 });
+                return document.getElementById('mobile-tab-scan-btn')?.innerText || '';
+            }"""
+        )
+        page.wait_for_timeout(150)
+        tab_cooldown_text = page.locator("#mobile-tab-scan-btn").inner_text()
+        assert "42s" in tab_cooldown_text or "41s" in tab_cooldown_text, f"Global scanState not reflected on /profile: {tab_cooldown_text}"
+
+        # Reset cooldown so subsequent checks stay clean
+        page.evaluate("window.JobSnapScanStore.applyServerCooldown({ active: false, cooldown_remaining: 0, cooldown_seconds: 0, completed_count: 1 })")
+
+        # 6. Visiting /dashboard?open_scan=1 opens Scan Sheet AND strips ?open_scan=1
+        page.goto(f"{base_url}/dashboard?open_scan=1", wait_until="domcontentloaded")
+        page.wait_for_timeout(450)
+        deep_link_state = page.evaluate(
+            """() => {
+                const sheet = document.getElementById('seeker-scan-sheet');
+                return {
+                    search: window.location.search,
+                    visible: Boolean(sheet && getComputedStyle(sheet).display !== 'none')
+                };
+            }"""
+        )
+        assert "open_scan" not in deep_link_state["search"], f"open_scan query param not stripped: {deep_link_state}"
+        assert deep_link_state["visible"] is True, f"Scan sheet did not auto-open for ?open_scan=1: {deep_link_state}"
+
+        # Close sheet before toggling theme
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(200)
+
+        # 7. Toggling dark mode syncs <meta name="theme-color"> (#faf8f5 <-> #090a0f)
+        initial_theme = page.evaluate(
+            """() => ({
+                isDark: document.documentElement.classList.contains('dark'),
+                themeColor: document.querySelector('meta[name="theme-color"]')?.getAttribute('content')
+            })"""
+        )
+        assert initial_theme["themeColor"] == ("#090a0f" if initial_theme["isDark"] else "#faf8f5")
+
+        page.click("#global-theme-toggle-btn")
+        page.wait_for_timeout(250)
+        toggled_theme = page.evaluate(
+            """() => ({
+                isDark: document.documentElement.classList.contains('dark'),
+                themeColor: document.querySelector('meta[name="theme-color"]')?.getAttribute('content')
+            })"""
+        )
+        assert toggled_theme["isDark"] != initial_theme["isDark"]
+        assert toggled_theme["themeColor"] == ("#090a0f" if toggled_theme["isDark"] else "#faf8f5")
+    finally:
+        context.close()

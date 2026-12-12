@@ -3,15 +3,35 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>{% block title %}{{ title | default('AI JobSnap - Smart Career Copilot') }}{% endblock %}</title>
     <meta name="description" content="{% block meta_description %}{{ og_description | default('Automate your job search with multi-source scraping, resume-aware relevance scoring, outreach generation, and scheduled application reports.') }}{% endblock %}">
-    <meta name="theme-color" content="#10b981">
+    <meta id="theme-color-meta" name="theme-color" content="#faf8f5">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="mobile-web-app-capable" content="yes">
     <link rel="icon" href="/favicon.ico" sizes="48x48">
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='assets/jobsnap-logo.svg') }}">
-    <link rel="icon" type="image/png" sizes="120x120" href="{{ url_for('static', filename='assets/jobsnap-logo-120.png') }}">
-    <link rel="apple-touch-icon" href="{{ url_for('static', filename='assets/jobsnap-logo-120.png') }}">
+    <link rel="icon" type="image/png" sizes="192x192" href="{{ url_for('static', filename='assets/jobsnap-logo-192.png') }}">
+    <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='assets/apple-touch-icon.png') }}">
+    <link rel="manifest" href="{{ url_for('static', filename='manifest.json') }}">
     <link rel="canonical" href="{{ request.url }}">
+    <script id="prepaint-theme-sync">
+        (function() {
+            window.syncThemeColorMeta = function(isDark) {
+                var color = isDark ? '#090a0f' : '#faf8f5';
+                var meta = document.getElementById('theme-color-meta') || document.querySelector('meta[name="theme-color"]');
+                if (meta) meta.setAttribute('content', color);
+                var statusBar = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+                if (statusBar) statusBar.setAttribute('content', isDark ? 'black-translucent' : 'default');
+            };
+            try {
+                var isDark = localStorage.getItem('darkMode') === 'true';
+                document.documentElement.classList.toggle('dark', isDark);
+                window.syncThemeColorMeta(isDark);
+            } catch (e) {}
+        })();
+    </script>
     
     <!-- Open Graph / Social Media -->
     <meta property="og:site_name" content="AI JobSnap">
@@ -79,6 +99,9 @@
                   this.darkMode = nextDark;
                   localStorage.setItem('darkMode', nextDark);
                   document.documentElement.classList.toggle('dark', nextDark);
+                  if (typeof window.syncThemeColorMeta === 'function') {
+                      window.syncThemeColorMeta(nextDark);
+                  }
               };
 
               if (!document.startViewTransition || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -150,8 +173,8 @@
 
     <!-- Top Navigation Bar (Frosted Glass Stitch Precision Spec) -->
     {% block navbar %}
-    <nav class="bg-surface/80 backdrop-blur-xl fixed top-0 left-0 right-0 w-full h-[48px] z-[100] border-b border-outline-variant/60 shadow-lg shadow-black/10 transition-colors" aria-label="Main menu" x-data="{ mobileMenuOpen: false }" @page:loaded.window="mobileMenuOpen = false" @keydown.escape.window="mobileMenuOpen = false">
-        <div class="flex justify-between items-center px-gutter h-full w-full">
+    <nav class="bg-surface/80 backdrop-blur-xl fixed top-0 left-0 right-0 w-full min-h-[48px] pt-safe-top z-[100] border-b border-outline-variant/60 shadow-lg shadow-black/10 transition-colors" aria-label="Main menu" x-data="{ mobileMenuOpen: false }" @page:loaded.window="mobileMenuOpen = false" @jobsnap:close-sheets.window="mobileMenuOpen = false" @keydown.escape.window="mobileMenuOpen = false">
+        <div class="flex justify-between items-center px-gutter h-[48px] w-full">
         
         <!-- Left: Logo & Nav Links -->
         <div class="flex items-center gap-gutter h-full">
@@ -292,7 +315,7 @@
         </div>
 
         <!-- Right: Search, User Info, Theme Toggle, Profile Menu -->
-        <div class="flex items-center gap-3.5">
+        <div class="flex items-center gap-1.5 md:gap-3.5">
             {% if current_user.is_authenticated %}
                 <span class="font-data-mono text-[10px] text-on-surface-variant tracking-wider hidden sm:inline-block uppercase px-2 py-0.5 rounded bg-surface-container-high/60 border border-outline-variant/40 max-w-[180px] truncate align-middle" title="{{ current_user.username }} ({{ current_user.role }})">
                     {{ current_user.username }} ({{ current_user.role }})
@@ -301,13 +324,13 @@
                 <!-- Notifications & Reminders Bell Dropdown -->
                 <div class="relative" id="global-notif-wrapper">
                     <button id="global-notif-btn" type="button"
-                            class="relative w-7 h-7 rounded-lg bg-surface-container-high/50 border border-outline-variant/50 text-on-surface-variant hover:text-primary hover:border-primary/40 transition-colors flex items-center justify-center cursor-pointer"
+                            class="relative w-11 h-11 md:w-7 md:h-7 rounded-xl md:rounded-lg bg-surface-container-high/50 border border-outline-variant/50 text-on-surface-variant hover:text-primary hover:border-primary/40 transition-colors flex items-center justify-center cursor-pointer"
                             aria-label="Notifications and Reminders"
                             aria-haspopup="true"
                             aria-expanded="false">
-                        <span class="material-symbols-outlined text-[16px]">notifications</span>
+                        <span class="material-symbols-outlined text-[20px] md:text-[16px]">notifications</span>
                         <span id="global-notif-badge"
-                              style="display: none; position: absolute; top: -4px; right: -4px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 999px; background-color: #e11d48; color: #ffffff; font-size: 9px; font-weight: 800; line-height: 15px; text-align: center; box-shadow: 0 2px 6px rgba(225, 29, 72, 0.45);">0</span>
+                              style="display: none; position: absolute; top: 3px; right: 3px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 999px; background-color: #e11d48; color: #ffffff; font-size: 9px; font-weight: 800; line-height: 15px; text-align: center; box-shadow: 0 2px 6px rgba(225, 29, 72, 0.45);">0</span>
                     </button>
 
                     <div id="global-notif-menu" style="display: none;">
@@ -330,15 +353,15 @@
                 </div>
 
                 <!-- Dark Mode Toggle Button -->
-                <button @click="toggleTheme($event)" type="button" 
-                        class="w-7 h-7 rounded-lg bg-surface-container-high/50 border border-outline-variant/50 text-on-surface-variant hover:text-primary hover:border-primary/40 transition-colors flex items-center justify-center cursor-pointer"
+                <button id="global-theme-toggle-btn" @click="toggleTheme($event)" type="button" 
+                        class="w-11 h-11 md:w-7 md:h-7 rounded-xl md:rounded-lg bg-surface-container-high/50 border border-outline-variant/50 text-on-surface-variant hover:text-primary hover:border-primary/40 transition-colors flex items-center justify-center cursor-pointer"
                         aria-label="Toggle theme">
-                    <span class="material-symbols-outlined text-[16px]" x-show="darkMode">light_mode</span>
-                    <span class="material-symbols-outlined text-[16px]" x-show="!darkMode" x-cloak>dark_mode</span>
+                    <span class="material-symbols-outlined text-[20px] md:text-[16px]" x-show="darkMode">light_mode</span>
+                    <span class="material-symbols-outlined text-[20px] md:text-[16px]" x-show="!darkMode" x-cloak>dark_mode</span>
                 </button>
 
-                <!-- Profile Dropdown -->
-                <div class="relative" x-data="{ open: false }">
+                <!-- Profile Dropdown (Desktop only; mobile uses Bottom Tab Bar More/Account Sheet) -->
+                <div class="relative hidden md:block" x-data="{ open: false }">
                     <button id="profile-dropdown-btn" @click="open = !open" @keydown.escape="open = false" type="button"
                             class="w-7 h-7 rounded-lg bg-primary/10 border border-primary/30 flex items-center justify-center font-data-mono text-[11px] font-bold text-primary hover:border-primary hover:bg-primary/20 transition-all shadow-sm focus:outline-none overflow-hidden cursor-pointer"
                             aria-haspopup="true" :aria-expanded="open">
@@ -442,60 +465,33 @@
                 </a>
             {% endif %}
 
-            <!-- Mobile Navigation Toggle -->
+            {% if not current_user.is_authenticated %}
+            <!-- Mobile Navigation Toggle (Public / Unauthenticated pages only) -->
             <button type="button" @click="mobileMenuOpen = !mobileMenuOpen"
-                    class="md:hidden p-1.5 rounded-lg text-on-surface-variant hover:text-primary hover:bg-surface-container-high/60 transition-colors"
+                    class="md:hidden w-11 h-11 rounded-xl text-on-surface-variant hover:text-primary hover:bg-surface-container-high/60 transition-colors flex items-center justify-center"
                     aria-controls="mobile-menu" :aria-expanded="mobileMenuOpen" aria-label="Toggle mobile menu">
-                <span class="material-symbols-outlined text-[20px]" x-text="mobileMenuOpen ? 'close' : 'menu'">menu</span>
+                <span class="material-symbols-outlined text-[22px]" x-text="mobileMenuOpen ? 'close' : 'menu'">menu</span>
             </button>
+            {% endif %}
         </div>
         </div>
 
-        <!-- Mobile Drawer -->
-        <div id="mobile-menu" class="md:hidden fixed top-[48px] left-0 right-0 z-[120] bg-surface border-b border-outline-variant px-4 py-3 space-y-1.5 text-body-sm max-h-[calc(100vh-48px)] overflow-y-auto shadow-2xl pb-safe"
+        {% if not current_user.is_authenticated %}
+        <!-- Mobile Drawer (Public / Unauthenticated pages only) -->
+        <div id="mobile-menu" class="md:hidden fixed top-[48px] left-0 right-0 z-[120] bg-surface border-b border-outline-variant px-4 py-3 space-y-1.5 text-body-sm max-h-[calc(100dvh-48px)] overflow-y-auto shadow-2xl pb-safe"
              style="background-color: var(--bg-surface);"
              x-show="mobileMenuOpen" x-transition x-cloak
              @click.outside="mobileMenuOpen = false"
              @click="if ($event.target.closest('a, button')) mobileMenuOpen = false">
-            {% if current_user.is_authenticated %}
-                <div class="flex items-center justify-between px-2 py-1.5 mb-1.5 rounded-lg bg-surface-container-high border border-outline-variant"
-                     style="background-color: var(--bg-surface-container-high);">
-                    <span class="font-headline-md text-[12.5px] font-bold text-on-surface truncate">{{ current_user.username }}</span>
-                    <span class="font-data-mono text-[9px] px-1.5 py-0.5 rounded bg-primary/15 text-primary border border-primary/30 uppercase font-bold tracking-wider shrink-0">{{ current_user.role }}</span>
-                </div>
-                {% if current_user.role == 'recruiter' %}
-                    <a href="{{ url_for('recruiter_dashboard') }}" class="flex items-center gap-2.5 px-2 py-2 rounded-lg text-on-surface hover:bg-primary/10 hover:text-primary font-medium transition-colors">Dashboard</a>
-                    <a href="{{ url_for('recruiter_post_job') }}" class="flex items-center gap-2.5 px-2 py-2 rounded-lg text-on-surface hover:bg-primary/10 hover:text-primary font-medium transition-colors">Post Job</a>
-                    <a href="{{ url_for('recruiter_company') }}" class="flex items-center gap-2.5 px-2 py-2 rounded-lg text-on-surface hover:bg-primary/10 hover:text-primary font-medium transition-colors">Company Profile</a>
-                    <a href="{{ url_for('outreach_studio') }}" class="flex items-center gap-2.5 px-2 py-2 rounded-lg text-on-surface hover:bg-primary/10 hover:text-primary font-medium transition-colors">Outreach Studio</a>
-                {% else %}
-                    <a href="{{ url_for('dashboard') }}" class="flex items-center gap-2.5 px-2 py-2 rounded-lg text-on-surface hover:bg-primary/10 hover:text-primary font-medium transition-colors">Job Matches</a>
-                    <a href="{{ url_for('outreach_studio') }}" class="flex items-center gap-2.5 px-2 py-2 rounded-lg text-on-surface hover:bg-primary/10 hover:text-primary font-medium transition-colors">Outreach Studio</a>
-                    <a href="{{ url_for('learning_path') }}" class="flex items-center gap-2.5 px-2 py-2 rounded-lg text-on-surface hover:bg-primary/10 hover:text-primary font-medium transition-colors">Skill Gap & Roadmap</a>
-                    <a href="{{ url_for('message_vault') }}" class="flex items-center gap-2.5 px-2 py-2 rounded-lg text-on-surface hover:bg-primary/10 hover:text-primary font-medium transition-colors">Message Vault</a>
-                {% endif %}
-                {% if current_user.is_admin %}
-                    <a href="{{ url_for('admin_pro_invites') }}" class="flex items-center gap-2.5 px-2 py-2 rounded-lg text-on-surface hover:bg-primary/10 hover:text-primary font-medium transition-colors">Admin Panel</a>
-                {% endif %}
-                <div class="border-t border-outline-variant/70 my-1.5"></div>
-                <button type="button" onclick="if (window.startSpotlightTour) window.startSpotlightTour();"
-                        class="w-full text-left flex items-center gap-2 px-2 py-2 rounded-lg text-teal-500 hover:bg-primary/10 hover:text-primary font-medium transition-colors cursor-pointer">
-                    <span class="material-symbols-outlined text-[17px]">explore</span>
-                    <span>Interactive Tour</span>
-                </button>
-                <a href="{{ url_for('profile') }}" class="flex items-center gap-2 px-2 py-2 rounded-lg text-on-surface hover:bg-primary/10 hover:text-primary font-medium transition-colors">
-                    <span class="material-symbols-outlined text-[17px] text-primary">person</span>
-                    <span>Profile Settings</span>
-                </a>
-                <a href="{{ url_for('logout') }}" class="flex items-center gap-2 px-2 py-2 rounded-lg text-error hover:bg-error/10 font-medium transition-colors">
-                    <span class="material-symbols-outlined text-[17px]">logout</span>
-                    <span>Sign out</span>
-                </a>
-            {% else %}
-                <a href="{{ url_for('login') }}" class="block px-2 py-2 rounded-lg text-on-surface hover:bg-primary/10 hover:text-primary font-medium">Sign in</a>
-                <a href="{{ url_for('register') }}" class="block px-2 py-2 rounded-lg text-primary font-semibold hover:bg-primary/10">Register</a>
-            {% endif %}
+            <a href="{{ url_for('index') }}#features" class="block px-2 py-2.5 rounded-lg text-on-surface hover:bg-primary/10 hover:text-primary font-medium">Product</a>
+            <a href="{{ url_for('index') }}#architecture" class="block px-2 py-2.5 rounded-lg text-on-surface hover:bg-primary/10 hover:text-primary font-medium">Architecture</a>
+            <a href="{{ url_for('index') }}#setup" class="block px-2 py-2.5 rounded-lg text-on-surface hover:bg-primary/10 hover:text-primary font-medium">Self-Hosting</a>
+            <a href="{{ url_for('index') }}#faq" class="block px-2 py-2.5 rounded-lg text-on-surface hover:bg-primary/10 hover:text-primary font-medium">FAQ</a>
+            <div class="border-t border-outline-variant/70 my-1.5"></div>
+            <a href="{{ url_for('login') }}" class="block px-2 py-2.5 rounded-lg text-on-surface hover:bg-primary/10 hover:text-primary font-medium">Sign in</a>
+            <a href="{{ url_for('register') }}" class="block px-2 py-2.5 rounded-lg text-primary font-semibold hover:bg-primary/10">Register</a>
         </div>
+        {% endif %}
     </nav>
     {% endblock %}
 
@@ -511,9 +507,336 @@
     {% endwith %}
 
     <!-- Main Content Area -->
-    <div class="flex-1 flex flex-col {% block main_class %}pt-[48px]{% endblock %} min-h-screen bg-background" id="main-content">
+    <div class="flex-1 flex flex-col {% block main_class %}pt-[48px]{% endblock %} {% if current_user.is_authenticated and request.endpoint not in ['login', 'register', 'onboarding'] %}pb-mobile-nav md:pb-0{% endif %} min-h-screen bg-background" id="main-content">
         {% block content %}{% endblock %}
     </div>
+
+    {% if current_user.is_authenticated and request.endpoint not in ['login', 'register', 'onboarding'] %}
+        {% include "partials/_mobile_bottom_nav.html" %}
+    {% endif %}
+
+    <!-- Global Mobile Shell Helpers (Scroll Lock, Keyboard Detection, Global Scan State Store) -->
+    <script id="mobile-shell-script">
+        (function() {
+            if (window.__mobileShellInit) return;
+            window.__mobileShellInit = true;
+
+            window.lockMobileScroll = function() {
+                document.documentElement.classList.add('mobile-sheet-open');
+                document.body.style.overflow = 'hidden';
+            };
+
+            window.releaseMobileScrollLock = function() {
+                document.documentElement.classList.remove('mobile-sheet-open');
+                document.body.style.overflow = '';
+            };
+
+            function isTextEntryElement(el) {
+                if (!el || el.disabled || el.readOnly) return false;
+                var tag = (el.tagName || '').toUpperCase();
+                if (tag === 'TEXTAREA') return true;
+                if (tag === 'INPUT') {
+                    var t = (el.type || 'text').toLowerCase();
+                    return ['text', 'search', 'email', 'password', 'url', 'tel', 'number'].indexOf(t) !== -1;
+                }
+                return el.isContentEditable === true;
+            }
+
+            var blurTimer = null;
+            function updateKeyboardState(isOpen) {
+                if (window.innerWidth >= 768) {
+                    document.documentElement.classList.remove('mobile-keyboard-open');
+                    return;
+                }
+                document.documentElement.classList.toggle('mobile-keyboard-open', Boolean(isOpen));
+            }
+
+            document.addEventListener('focusin', function(e) {
+                if (window.innerWidth < 768 && isTextEntryElement(e.target)) {
+                    clearTimeout(blurTimer);
+                    updateKeyboardState(true);
+                }
+            });
+
+            document.addEventListener('focusout', function() {
+                clearTimeout(blurTimer);
+                blurTimer = setTimeout(function() {
+                    if (!isTextEntryElement(document.activeElement)) {
+                        updateKeyboardState(false);
+                    }
+                }, 120);
+            });
+
+            if (window.visualViewport) {
+                var baseHeight = window.innerHeight;
+                window.visualViewport.addEventListener('resize', function() {
+                    if (window.innerWidth >= 768) {
+                        updateKeyboardState(false);
+                        return;
+                    }
+                    var shrink = baseHeight - window.visualViewport.height;
+                    if (shrink > 140) {
+                        updateKeyboardState(true);
+                    } else if (!isTextEntryElement(document.activeElement)) {
+                        updateKeyboardState(false);
+                    }
+                });
+                window.addEventListener('orientationchange', function() {
+                    setTimeout(function() { baseHeight = window.innerHeight; updateKeyboardState(false); }, 250);
+                });
+            }
+
+            window.addEventListener('resize', function() {
+                if (window.innerWidth >= 768) {
+                    document.documentElement.classList.remove('mobile-keyboard-open');
+                }
+            });
+
+            window.syncMobileTabBarActive = function(targetPath) {
+                var path = (targetPath || window.location.pathname || '/').replace(/\/+$/, '').toLowerCase() || '/';
+                var moreRoutes = ['/profile', '/message_vault'];
+                var isMoreActive = moreRoutes.indexOf(path) !== -1 || path.indexOf('/admin') === 0;
+
+                document.querySelectorAll('.mobile-tab-item').forEach(function(el) {
+                    var tabKind = el.getAttribute('data-mobile-tab');
+                    var isActive = false;
+                    if (tabKind === 'more') {
+                        isActive = isMoreActive;
+                    } else if (el.href) {
+                        var linkPath = new URL(el.href, window.location.origin).pathname;
+                        var normLink = linkPath.replace(/\/+$/, '').toLowerCase() || '/';
+                        if (normLink === '/outreach_studio' && path === '/message_vault') {
+                            isActive = false;
+                        } else if (typeof window.matchesNavItem === 'function') {
+                            isActive = window.matchesNavItem(linkPath, path);
+                        } else {
+                            isActive = normLink === path;
+                        }
+                    }
+                    el.classList.toggle('mobile-tab-active', isActive);
+                    el.classList.toggle('text-primary', isActive);
+                    el.classList.toggle('text-on-surface-variant', !isActive);
+                    if (isActive) {
+                        el.setAttribute('aria-current', 'page');
+                    } else {
+                        el.removeAttribute('aria-current');
+                    }
+                });
+            };
+        })();
+    </script>
+
+    {% if current_user.is_authenticated %}
+    <script id="global-scan-store-script">
+        (function() {
+            if (window.__globalScanStoreInit) return;
+            window.__globalScanStoreInit = true;
+
+            var USER_ID = {{ current_user.id | tojson }};
+            var IS_ADMIN = {{ (true if current_user.is_admin else false) | tojson }};
+            var COOLDOWN_KEY = 'jobsnap_scraper_cooldown_u' + USER_ID;
+            var SCANNED_KEY = 'jobsnap_has_scanned_u' + USER_ID;
+            var lastSyncAt = 0;
+
+            var rawState = {
+                userId: USER_ID,
+                isAdmin: IS_ADMIN,
+                active: false,
+                progress: 0,
+                statusText: '',
+                cooldownUntilMs: 0,
+                cooldownTotalSec: 0,
+                cooldownRemaining: 0,
+                completedCount: 0,
+                nextCooldownSec: IS_ADMIN ? 0 : 120,
+                hasScannedBefore: false
+            };
+
+            function getStore() {
+                if (window.Alpine && typeof window.Alpine.store === 'function') {
+                    var s = window.Alpine.store('scanState');
+                    if (s) return s;
+                }
+                return rawState;
+            }
+
+            function computeRemaining(state) {
+                if (state.isAdmin || !state.cooldownUntilMs) return 0;
+                var diff = state.cooldownUntilMs - Date.now();
+                return diff > 0 ? Math.ceil(diff / 1000) : 0;
+            }
+
+            function emitChange() {
+                window.dispatchEvent(new CustomEvent('jobsnap:scan-state-changed'));
+            }
+
+            function saveCache() {
+                var s = getStore();
+                try {
+                    localStorage.setItem(COOLDOWN_KEY, JSON.stringify({
+                        cooldownUntilMs: s.cooldownUntilMs,
+                        cooldownTotalSec: s.cooldownTotalSec,
+                        completedCount: s.completedCount,
+                        nextCooldownSec: s.nextCooldownSec
+                    }));
+                    if (s.hasScannedBefore) {
+                        localStorage.setItem(SCANNED_KEY, '1');
+                    }
+                } catch (e) {}
+            }
+
+            function hydrateFromCache() {
+                var s = getStore();
+                try {
+                    if (localStorage.getItem(SCANNED_KEY) === '1') {
+                        s.hasScannedBefore = true;
+                    }
+                    var cached = JSON.parse(localStorage.getItem(COOLDOWN_KEY) || '{}');
+                    if (cached.cooldownUntilMs && Number(cached.cooldownUntilMs) > Date.now() && !s.isAdmin) {
+                        s.cooldownUntilMs = Number(cached.cooldownUntilMs) || 0;
+                        s.cooldownTotalSec = Number(cached.cooldownTotalSec) || 120;
+                    }
+                    if (typeof cached.completedCount === 'number') {
+                        s.completedCount = cached.completedCount;
+                        if (cached.completedCount > 0) s.hasScannedBefore = true;
+                    }
+                    if (typeof cached.nextCooldownSec === 'number') {
+                        s.nextCooldownSec = cached.nextCooldownSec;
+                    }
+                    s.cooldownRemaining = computeRemaining(s);
+                } catch (e) {}
+            }
+
+            function applyServerCooldown(data) {
+                if (!data || typeof data !== 'object') return;
+                var s = getStore();
+                if (typeof data.active === 'boolean') {
+                    s.active = data.active;
+                    if (!data.active) {
+                        s.progress = 0;
+                    }
+                }
+                if (typeof data.completed_count === 'number') {
+                    s.completedCount = data.completed_count;
+                    if (data.completed_count > 0) {
+                        s.hasScannedBefore = true;
+                    }
+                }
+                if (typeof data.next_cooldown_seconds === 'number' && data.next_cooldown_seconds > 0) {
+                    s.nextCooldownSec = data.next_cooldown_seconds;
+                }
+                var rem = Number(data.cooldown_remaining || 0);
+                var totalSec = Number(data.cooldown_seconds || rem || 0);
+                if (!s.isAdmin && rem > 0) {
+                    s.cooldownUntilMs = Date.now() + (rem * 1000);
+                    s.cooldownTotalSec = Math.max(totalSec, rem);
+                } else if (!s.isAdmin && data.cooldown_until && Number(data.cooldown_until) * 1000 > Date.now()) {
+                    s.cooldownUntilMs = Number(data.cooldown_until) * 1000;
+                    s.cooldownTotalSec = Math.max(totalSec, Math.ceil((s.cooldownUntilMs - Date.now()) / 1000));
+                } else if (!s.active) {
+                    s.cooldownUntilMs = 0;
+                    s.cooldownTotalSec = 0;
+                }
+                s.cooldownRemaining = computeRemaining(s);
+                saveCache();
+                emitChange();
+            }
+
+            function setScanning(patch) {
+                var s = getStore();
+                if (patch && typeof patch.active === 'boolean') s.active = patch.active;
+                if (patch && typeof patch.progress === 'number') {
+                    s.progress = Math.max(0, Math.min(100, Math.round(patch.progress)));
+                }
+                if (patch && typeof patch.statusText === 'string') s.statusText = patch.statusText;
+                if (!s.active && patch && patch.progress === undefined) {
+                    s.progress = 0;
+                }
+                s.cooldownRemaining = computeRemaining(s);
+                emitChange();
+            }
+
+            function markScanned() {
+                var s = getStore();
+                s.hasScannedBefore = true;
+                saveCache();
+                emitChange();
+            }
+
+            async function syncFromServer(force) {
+                var now = Date.now();
+                if (!force && (now - lastSyncAt) < 4000) return;
+                lastSyncAt = now;
+                try {
+                    var res = await fetch('/api/scrape_cooldown', { headers: { 'Accept': 'application/json' } });
+                    if (res.ok) {
+                        var data = await res.json();
+                        applyServerCooldown(data);
+                    }
+                } catch (e) {}
+            }
+
+            function startTicker() {
+                if (window._jobsnapGlobalScanTicker) return;
+                window._jobsnapGlobalScanTicker = setInterval(function() {
+                    var s = getStore();
+                    var prevRem = s.cooldownRemaining;
+                    var rem = computeRemaining(s);
+                    if (rem <= 0 && s.cooldownUntilMs > 0) {
+                        s.cooldownUntilMs = 0;
+                        s.cooldownTotalSec = 0;
+                        s.cooldownRemaining = 0;
+                        saveCache();
+                        emitChange();
+                    } else if (rem !== prevRem) {
+                        s.cooldownRemaining = rem;
+                        emitChange();
+                    }
+                }, 500);
+            }
+
+            var api = {
+                get state() { return getStore(); },
+                getCooldownRemainingSec: function() { return computeRemaining(getStore()); },
+                hydrateFromCache: hydrateFromCache,
+                saveCache: saveCache,
+                applyServerCooldown: applyServerCooldown,
+                setScanning: setScanning,
+                markScanned: markScanned,
+                syncFromServer: syncFromServer
+            };
+            window.JobSnapScanStore = api;
+
+            function registerAlpineStore() {
+                if (!window.Alpine || typeof window.Alpine.store !== 'function') return;
+                if (!window.Alpine.store('scanState')) {
+                    window.Alpine.store('scanState', rawState);
+                }
+                hydrateFromCache();
+                startTicker();
+            }
+
+            if (window.Alpine && typeof window.Alpine.store === 'function') {
+                registerAlpineStore();
+            } else {
+                document.addEventListener('alpine:init', registerAlpineStore);
+            }
+
+            hydrateFromCache();
+            startTicker();
+
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', function() { syncFromServer(true); });
+            } else {
+                syncFromServer(true);
+            }
+            window.addEventListener('page:loaded', function() { syncFromServer(false); });
+            document.addEventListener('visibilitychange', function() {
+                if (!document.hidden) syncFromServer(false);
+            });
+        })();
+    </script>
+    {% endif %}
 
     <!-- Alpine.js Core -->
     <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
@@ -557,6 +880,15 @@
                 const mainEl = document.getElementById('main-content');
                 const progressBar = document.getElementById('spa-progress-bar');
 
+                // Always release mobile sheet scroll lock and close open bottom sheets on navigation
+                if (typeof window.releaseMobileScrollLock === 'function') {
+                    window.releaseMobileScrollLock();
+                } else {
+                    document.documentElement.classList.remove('mobile-sheet-open');
+                    document.body.style.overflow = '';
+                }
+                window.dispatchEvent(new CustomEvent('jobsnap:close-sheets'));
+
                 if (progressBar) {
                     progressBar.style.width = '35%';
                     progressBar.style.opacity = '1';
@@ -572,7 +904,7 @@
                     mainEl.style.transition = 'opacity 120ms ease-out';
                 }
 
-                // Update active state in nav bar immediately for stretchy animation
+                // Update active state in top nav bar & mobile bottom tab bar immediately
                 const currentPath = new URL(url, window.location.origin).pathname;
                 document.querySelectorAll('.nav-item').forEach(link => {
                     const linkPath = new URL(link.href, window.location.origin).pathname;
@@ -584,6 +916,9 @@
                         link.classList.add('text-on-surface-variant', 'font-medium');
                     }
                 });
+                if (typeof window.syncMobileTabBarActive === 'function') {
+                    window.syncMobileTabBarActive(currentPath);
+                }
                 window.dispatchEvent(new CustomEvent('nav:changed'));
 
                 try {
@@ -603,10 +938,12 @@
                     const newMain = doc.getElementById('main-content');
                     const allNewScripts = doc.querySelectorAll('script');
 
-                    // If navbar presence differs (e.g. navigating from /login to /terms or /privacy), do a full load
+                    // If navbar or mobile bottom nav presence differs, do a full load
                     const hadNav = Boolean(document.querySelector('nav[aria-label="Main menu"]'));
                     const hasNewNav = Boolean(doc.querySelector('nav[aria-label="Main menu"]'));
-                    if (hadNav !== hasNewNav) {
+                    const hadMobileNav = Boolean(document.getElementById('mobile-bottom-nav'));
+                    const hasNewMobileNav = Boolean(doc.getElementById('mobile-bottom-nav'));
+                    if (hadNav !== hasNewNav || hadMobileNav !== hasNewMobileNav) {
                         window.location.href = url;
                         return;
                     }
@@ -620,14 +957,27 @@
                         if (doc.body && doc.body.className) {
                             document.body.className = doc.body.className;
                         }
-                        document.body.style.overflow = '';
+                        if (typeof window.releaseMobileScrollLock === 'function') {
+                            window.releaseMobileScrollLock();
+                        } else {
+                            document.documentElement.classList.remove('mobile-sheet-open');
+                            document.body.style.overflow = '';
+                        }
                         mainEl.className = newMain.className;
                         mainEl.innerHTML = newMain.innerHTML;
 
                         // Execute all scripts from the fetched page
                         allNewScripts.forEach(oldScript => {
                             if (oldScript.src && oldScript.src.includes('alpinejs')) return;
-                            if (oldScript.id === 'spotlight-tour-script' || oldScript.id === 'snapy-toast-script' || oldScript.id === 'themed-selects-script' || oldScript.id === 'global-notifications-script') return;
+                            if (
+                                oldScript.id === 'spotlight-tour-script' ||
+                                oldScript.id === 'snapy-toast-script' ||
+                                oldScript.id === 'themed-selects-script' ||
+                                oldScript.id === 'global-notifications-script' ||
+                                oldScript.id === 'prepaint-theme-sync' ||
+                                oldScript.id === 'mobile-shell-script' ||
+                                oldScript.id === 'global-scan-store-script'
+                            ) return;
                             if (oldScript.textContent.includes('spaNavigate')) return;
 
                             const newScript = document.createElement('script');
@@ -640,6 +990,10 @@
                         // Reinitialize Alpine.js on the new DOM tree
                         if (window.Alpine) {
                             window.Alpine.initTree(mainEl);
+                        }
+
+                        if (typeof window.syncMobileTabBarActive === 'function') {
+                            window.syncMobileTabBarActive(window.location.pathname);
                         }
 
                         // Dispatch page lifecycle events
@@ -688,6 +1042,10 @@
 
             // Handle browser Back / Forward navigation
             window.addEventListener('popstate', () => {
+                if (typeof window.releaseMobileScrollLock === 'function') {
+                    window.releaseMobileScrollLock();
+                }
+                window.dispatchEvent(new CustomEvent('jobsnap:close-sheets'));
                 spaNavigate(window.location.href, false);
             });
 
