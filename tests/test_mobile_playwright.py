@@ -92,6 +92,12 @@ def live_mobile_server(tmp_path_factory):
         deadline="",
     )
     jdb.add_job(job, user_id=seeker_id, sync_calendar=False)
+    conn = sqlite3.connect(jobs_db)
+    try:
+        row = conn.execute("SELECT id FROM jobs WHERE user_id = ? LIMIT 1", (seeker_id,)).fetchone()
+        job_id = row[0] if row else 1
+    finally:
+        conn.close()
 
     app_module.JobDatabase = lambda *a, **kw: orig_job_db(db_path=jobs_db)
     app_module.OutreachDatabase = lambda *a, **kw: orig_out_db(db_path=outreach_db)
@@ -112,7 +118,7 @@ def live_mobile_server(tmp_path_factory):
             time.sleep(0.1)
 
     try:
-        yield {"base_url": base_url, "username": "pw_seeker", "password": "Password123!"}
+        yield {"base_url": base_url, "username": "pw_seeker", "password": "Password123!", "job_id": job_id}
     finally:
         server.shutdown()
         app_module.JobDatabase = orig_job_db
@@ -222,7 +228,7 @@ def test_zero_horizontal_overflow_across_mobile_viewports(live_mobile_server, pw
         pw_browser, base_url, live_mobile_server["username"], live_mobile_server["password"], width, height
     )
     try:
-        routes = ["/dashboard", "/outreach_studio", "/learning_path", "/profile"]
+        routes = ["/dashboard", f"/job/{live_mobile_server['job_id']}", "/outreach_studio", "/learning_path", "/profile"]
         for route in routes:
             page.goto(f"{base_url}{route}", wait_until="domcontentloaded")
             page.wait_for_timeout(350)
@@ -371,5 +377,123 @@ def test_mobile_scan_sheet_keyboard_spa_theme_and_snapy_clearance(live_mobile_se
         )
         assert toggled_theme["isDark"] != initial_theme["isDark"]
         assert toggled_theme["themeColor"] == ("#090a0f" if toggled_theme["isDark"] else "#faf8f5")
+    finally:
+        context.close()
+
+
+def test_phase2_filters_select_sheet_tooltips_and_job_details_sticky_bar(live_mobile_server, pw_browser):
+    base_url = live_mobile_server["base_url"]
+    job_id = live_mobile_server["job_id"]
+    context, page = _login_mobile_context(
+        pw_browser, base_url, live_mobile_server["username"], live_mobile_server["password"], 390, 844
+    )
+    try:
+        page.goto(f"{base_url}/dashboard", wait_until="domcontentloaded")
+        page.wait_for_selector("#seeker-filters-btn", timeout=8000)
+        page.wait_for_timeout(300)
+
+        # 1. Inline search clear button appears on typing and clears input
+        page.fill("#search_query", "Python")
+        page.wait_for_timeout(150)
+        assert page.locator("#clear-search-query-btn").is_visible()
+        page.click("#clear-search-query-btn")
+        page.wait_for_timeout(120)
+        assert page.input_value("#search_query") == ""
+
+        # 2. Tap Filters -> opens #mobile-filters-sheet as bottom sheet
+        page.click("#seeker-filters-btn")
+        page.wait_for_timeout(250)
+        filter_sheet = page.evaluate(
+            """() => {
+                const el = document.getElementById('mobile-filters-sheet');
+                if (!el) return null;
+                const r = el.getBoundingClientRect();
+                return {
+                    visible: getComputedStyle(el).display !== 'none',
+                    bottomDelta: Math.abs(window.innerHeight - r.bottom),
+                    locked: document.documentElement.classList.contains('mobile-sheet-open')
+                };
+            }"""
+        )
+        assert filter_sheet and filter_sheet["visible"] is True, filter_sheet
+        assert filter_sheet["bottomDelta"] <= 4, filter_sheet
+        assert filter_sheet["locked"] is True, filter_sheet
+
+        # 3. Tap themed select trigger inside filter sheet -> opens native mobile bottom action sheet
+        exp_trigger = page.locator("#experience_filter").locator("xpath=following-sibling::button[contains(@class,'jsnap-select-trigger')]")
+        exp_trigger.click()
+        page.wait_for_timeout(250)
+        select_sheet = page.evaluate(
+            """() => {
+                const menu = document.querySelector('.jsnap-select-menu.is-mobile-sheet');
+                if (!menu) return null;
+                const opt = menu.querySelector('.jsnap-select-option');
+                return {
+                    present: true,
+                    optionHeight: opt ? opt.getBoundingClientRect().height : 0,
+                    title: menu.querySelector('.jsnap-select-sheet-title')?.textContent?.trim() || ''
+                };
+            }"""
+        )
+        assert select_sheet and select_sheet["present"] is True, select_sheet
+        assert select_sheet["optionHeight"] >= 44.0, select_sheet
+
+        # Pick an option from the action sheet -> updates native <select> and closes action sheet
+        page.locator(".jsnap-select-menu.is-mobile-sheet .jsnap-select-option", has_text="Mid Level").click()
+        page.wait_for_timeout(180)
+        assert page.eval_on_selector("#experience_filter", "el => el.value") == "mid"
+        assert page.locator(".jsnap-select-menu.is-mobile-sheet").count() == 0
+
+        # Close filter sheet via Escape
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(200)
+
+        # 4. Tap-to-toggle AI Match score tooltip on job card
+        pill = page.locator(".match-score-pill").first
+        pill.click()
+        page.wait_for_timeout(200)
+        tip_opacity = page.locator(".match-score-tooltip").first.evaluate("el => parseFloat(getComputedStyle(el).opacity)")
+        assert tip_opacity >= 0.95, f"Match tooltip did not open on tap: opacity={tip_opacity}"
+
+        # 5. Job Details sticky Apply + Save bar docked cleanly above Bottom Tab Bar
+        page.goto(f"{base_url}/job/{job_id}", wait_until="domcontentloaded")
+        page.wait_for_selector("#mobile-sticky-apply-bar", timeout=8000)
+        page.wait_for_timeout(300)
+
+        sticky_metrics = page.evaluate(
+            """() => {
+                const bar = document.getElementById('mobile-sticky-apply-bar');
+                const nav = document.getElementById('mobile-bottom-nav');
+                const applyBtn = document.getElementById('mobile-sticky-apply-btn');
+                const br = bar.getBoundingClientRect();
+                const nr = nav.getBoundingClientRect();
+                return {
+                    visible: getComputedStyle(bar).display !== 'none' && br.height > 44,
+                    clearsNav: br.bottom <= nr.top + 2,
+                    applyH: applyBtn ? applyBtn.getBoundingClientRect().height : 0
+                };
+            }"""
+        )
+        assert sticky_metrics["visible"] is True, sticky_metrics
+        assert sticky_metrics["clearsNav"] is True, sticky_metrics
+        assert sticky_metrics["applyH"] >= 44.0, sticky_metrics
+
+        # Tapping sticky Save syncs both sticky Save and header Save labels
+        page.click("#mobile-sticky-save-btn")
+        page.wait_for_timeout(120)
+        assert page.locator("#mobile-save-label").inner_text().strip() == "Saved"
+        assert page.locator("#save-label").inner_text().strip() == "Saved"
+
+        # 6. Outreach Studio mobile action buttons meet >= 44px touch target height
+        page.goto(f"{base_url}/outreach_studio", wait_until="domcontentloaded")
+        page.wait_for_selector("#outreach-action-bar", timeout=8000)
+        page.wait_for_timeout(250)
+        min_btn_h = page.evaluate(
+            """() => {
+                const items = Array.from(document.querySelectorAll('#outreach-action-bar button, #outreach-action-bar a'));
+                return Math.min(...items.map(el => el.getBoundingClientRect().height));
+            }"""
+        )
+        assert min_btn_h >= 44.0, f"Outreach action bar button below 44px: {min_btn_h}"
     finally:
         context.close()

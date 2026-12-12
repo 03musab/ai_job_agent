@@ -45,7 +45,7 @@
                 <p class="font-mono text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Ranked by skills alignment, seniority tier, and market signals</p>
             </div>
         </div>
-        <div class="flex items-center gap-1.5">
+        <div class="hidden md:flex items-center gap-1.5">
             <button @click="prev()" :disabled="activeIndex === 0"
                 class="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-emerald-600 hover:border-emerald-500 transition-colors disabled:opacity-30 disabled:cursor-not-allowed flex items-center justify-center">
                 <span class="material-symbols-outlined text-[16px]">chevron_left</span>
@@ -57,8 +57,60 @@
         </div>
     </div>
 
-    <!-- 3D Fan Stage -->
-    <div class="fan-stage relative w-full overflow-hidden" style="height: 295px;">
+    <!-- Native Horizontal Scroll-Snap Swipe Carousel (Mobile < md) -->
+    <div id="mobile-picks-carousel"
+         x-ref="mobileTrack"
+         @scroll.passive="syncMobileActive($el)"
+         class="md:hidden flex gap-3 overflow-x-auto snap-x snap-mandatory no-scrollbar -mx-1 px-1 pb-2"
+         style="-webkit-overflow-scrolling: touch;">
+        <template x-for="(pick, i) in picks" :key="'mob-' + i">
+            <article class="snap-center shrink-0 w-[84%] max-w-[300px] border rounded-2xl bg-surface border-outline-variant p-4 flex flex-col justify-between gap-3 shadow-xs">
+                <div class="space-y-2.5">
+                    <div class="flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-2 min-w-0">
+                            <div class="w-8 h-8 rounded-lg bg-surface-container border border-outline-variant flex items-center justify-center shrink-0 overflow-hidden relative">
+                                <img :src="getCompanyLogo(pick.company)" :alt="pick.company" class="w-5 h-5 object-contain" loading="lazy"
+                                     @error="$el.style.display='none'; $el.nextElementSibling.style.display='flex'">
+                                <div class="w-full h-full bg-primary/10 text-primary font-bold text-[13px] items-center justify-center hidden" style="display: none;">
+                                    <span x-text="(pick.company || 'C')[0].toUpperCase()"></span>
+                                </div>
+                            </div>
+                            <span class="font-data-mono text-[10.5px] text-on-surface-variant truncate" x-text="pick.company"></span>
+                        </div>
+                        <span class="font-data-mono text-[10.5px] font-bold px-2 py-0.5 rounded-full bg-primary/15 text-primary border border-primary/30 shrink-0 tabular-nums"
+                              x-text="(pick.match_score || Math.min(Math.round(pick.relevance_score || 75), 100)) + '% Match'"></span>
+                    </div>
+
+                    <h3 class="font-headline-md font-bold text-on-surface text-[14px] leading-snug line-clamp-2" x-text="pick.title"></h3>
+
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="font-data-mono text-[10.5px] px-2 py-0.5 rounded-md bg-surface-container text-on-surface border border-outline-variant"
+                              x-text="pick.formatted_salary || 'Competitive'"></span>
+                        <span class="font-data-mono text-[10.5px] px-2 py-0.5 rounded-md bg-surface-container text-on-surface border border-outline-variant"
+                              x-text="pick.formatted_experience || '2+ yrs exp'"></span>
+                    </div>
+
+                    <div class="flex flex-wrap gap-1 pt-0.5">
+                        <template x-for="skill in (pick.matched_skills || []).slice(0, 3)" :key="skill">
+                            <span class="font-data-mono text-[10px] px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/25 flex items-center gap-0.5">
+                                <span class="font-bold">✓</span>
+                                <span x-text="skill"></span>
+                            </span>
+                        </template>
+                    </div>
+                </div>
+
+                <a :href="pick.public_url || ('/job/' + pick.id)"
+                   class="w-full min-h-[44px] bg-primary hover:bg-emerald-600 text-on-primary font-semibold text-[13px] py-2 rounded-xl flex items-center justify-center gap-1.5 shadow-xs transition-all">
+                    <span>View Requisition</span>
+                    <span class="material-symbols-outlined text-[16px]">arrow_forward</span>
+                </a>
+            </article>
+        </template>
+    </div>
+
+    <!-- 3D Fan Stage (Desktop md+) -->
+    <div class="hidden md:block fan-stage relative w-full overflow-hidden" style="height: 295px;">
         <template x-for="(pick, i) in picks" :key="i">
             <div class="fan-card absolute" :style="getCardStyle(i)" @click="setActive(i)">
                 <!-- Card face -->
@@ -155,9 +207,29 @@
                 const domain = known[clean] || (clean ? clean + '.com' : 'company.com');
                 return 'https://www.google.com/s2/favicons?domain=' + domain + '&sz=128';
             },
-            prev() { if (this.activeIndex > 0) this.activeIndex--; },
-            next() { if (this.activeIndex < this.picks.length - 1) this.activeIndex++; },
-            setActive(i) { this.activeIndex = i; },
+            prev() { if (this.activeIndex > 0) this.setActive(this.activeIndex - 1); },
+            next() { if (this.activeIndex < this.picks.length - 1) this.setActive(this.activeIndex + 1); },
+            setActive(i) {
+                this.activeIndex = i;
+                const track = this.$refs && this.$refs.mobileTrack;
+                if (track && window.innerWidth < 768 && track.children[i]) {
+                    const card = track.children[i];
+                    track.scrollTo({ left: Math.max(0, card.offsetLeft - 8), behavior: 'smooth' });
+                }
+            },
+            syncMobileActive(el) {
+                if (!el || !el.children.length) return;
+                const center = el.scrollLeft + el.clientWidth / 2;
+                let closest = 0;
+                let minDist = Infinity;
+                for (let i = 0; i < el.children.length; i++) {
+                    const c = el.children[i];
+                    const cCenter = c.offsetLeft + c.offsetWidth / 2;
+                    const dist = Math.abs(cCenter - center);
+                    if (dist < minDist) { minDist = dist; closest = i; }
+                }
+                this.activeIndex = closest;
+            },
             getCardStyle(i) {
                 const diff = i - this.activeIndex;
                 const abs = Math.abs(diff);

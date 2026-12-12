@@ -4,7 +4,7 @@
 {% block og_description %}{{ job.location or 'Remote / Hybrid' }} · {{ job.formatted_experience }} · {{ job.formatted_salary }}. {{ job.match_score }}% match with your candidate profile on AI JobSnap.{% endblock %}
 
 {% block content %}
-<div id="job-details-page" class="max-w-[1260px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 flex-1 flex flex-col gap-6 w-full font-sans antialiased">
+<div id="job-details-page" class="max-w-[1260px] mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 md:pb-8 sm:py-8 flex-1 flex flex-col gap-6 w-full font-sans antialiased">
     
     <!-- Top Breadcrumb & Requisition Quick Bar -->
     <div class="flex flex-wrap items-center justify-between gap-3 text-[12px]">
@@ -1077,7 +1077,78 @@ html.dark #job-details-page #btn-applied-state {
     border-color: rgba(25, 216, 137, 0.35) !important;
     color: #19D889 !important;
 }
+
+/* Sticky Mobile Apply Bar docked cleanly above Bottom Tab Bar */
+#mobile-sticky-apply-bar {
+    bottom: var(--mobile-tabbar-height, 0px);
+}
+html.mobile-keyboard-open #mobile-sticky-apply-bar,
+html.mobile-sheet-open #mobile-sticky-apply-bar {
+    transform: translateY(140%);
+    pointer-events: none;
+}
+@media (max-width: 767px) {
+    #snapDockRoot {
+        bottom: calc(var(--mobile-tabbar-height, 0px) + 76px) !important;
+    }
+}
 </style>
+
+<!-- Sticky Mobile Apply + Save Bar (< md, docked cleanly above Bottom Tab Bar) -->
+{% if current_user.is_authenticated and current_user.role != 'recruiter' %}
+<div id="mobile-sticky-apply-bar"
+     class="md:hidden fixed inset-x-0 z-[85] bg-surface/95 backdrop-blur-xl border-t border-outline-variant px-3.5 py-2.5 shadow-[0_-6px_22px_rgba(0,0,0,0.08)] transition-transform duration-200 ease-out"
+     role="region"
+     aria-label="Quick Apply actions">
+    <div class="flex items-center gap-2 max-w-xl mx-auto">
+        <button type="button"
+                id="mobile-sticky-save-btn"
+                onclick="toggleSaveJob({{ job.id }})"
+                aria-label="Save job"
+                class="min-h-[44px] px-3 rounded-xl border border-outline-variant bg-surface-container text-on-surface text-[12.5px] font-semibold flex items-center justify-center gap-1 shrink-0 active:scale-95 transition-transform cursor-pointer">
+            <span class="material-symbols-outlined text-[19px]" id="mobile-save-icon">bookmark</span>
+            <span id="mobile-save-label">Save</span>
+        </button>
+
+        {% if job.has_applied_via_jobsnap or job.status == 'applied' %}
+        <button type="button" disabled
+                class="flex-1 min-h-[44px] px-4 rounded-xl bg-primary/15 border border-primary/35 text-primary font-bold text-[13.5px] flex items-center justify-center gap-1.5 cursor-default">
+            <span class="material-symbols-outlined text-[18px]">check_circle</span>
+            <span>Applied to Role</span>
+        </button>
+        {% elif job.is_jobsnap_native or job.source == 'Recruiter' or job.posted_by_recruiter_id or not job.link %}
+        <button type="button"
+                id="mobile-sticky-apply-btn"
+                onclick="openDirectApplyModal({{ job.id }}, '{{ job.title|escape }}', '{{ job.company|escape }}', {{ job.match_score|default(80) }})"
+                class="flex-1 min-h-[44px] px-4 rounded-xl bg-primary hover:bg-emerald-600 text-on-primary font-bold text-[13.5px] flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-all cursor-pointer">
+            <span class="material-symbols-outlined text-[18px]">bolt</span>
+            <span>Easy Apply</span>
+        </button>
+        {% else %}
+        <a href="{{ job.link }}" target="_blank" rel="noopener noreferrer"
+           id="mobile-sticky-apply-btn"
+           data-external-apply-job-id="{{ job.id }}"
+           data-external-apply-title="{{ job.title }}"
+           data-external-apply-company="{{ job.company }}"
+           class="flex-1 min-h-[44px] px-4 rounded-xl bg-primary hover:bg-emerald-600 text-on-primary font-bold text-[13.5px] flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-all">
+            <span>Apply Now</span>
+            <span class="material-symbols-outlined text-[17px]">open_in_new</span>
+        </a>
+        <button type="button"
+                onclick="openApplyModal(Number(this.dataset.jobId), this.dataset.jobTitle, this.dataset.jobCompany, this.dataset.jobLink)"
+                data-job-id="{{ job.id }}"
+                data-job-title="{{ job.title }}"
+                data-job-company="{{ job.company }}"
+                data-job-link="{{ job.link }}"
+                aria-label="Assisted Apply"
+                class="min-h-[44px] px-3 rounded-xl border border-primary/35 bg-primary/10 text-primary font-bold text-[12px] flex items-center justify-center gap-1 shrink-0 active:scale-95 transition-transform cursor-pointer">
+            <span class="material-symbols-outlined text-[17px]">bolt</span>
+            <span>Assist</span>
+        </button>
+        {% endif %}
+    </div>
+</div>
+{% endif %}
 {% endblock %}
 
 {% block scripts %}
@@ -1363,17 +1434,32 @@ html.dark #job-details-page #btn-applied-state {
     window.toggleSaveJob = function (jobId) {
         const icon = document.getElementById('save-icon');
         const label = document.getElementById('save-label');
-        if (icon && label) {
-            if (label.textContent === 'Save') {
-                icon.textContent = 'bookmark_added';
-                icon.classList.add('text-emerald-600');
-                label.textContent = 'Saved';
-                if (window.snapyToast) window.snapyToast('Saved to your review bookmarks!', { mood: 'happy', title: 'Bookmarked' });
+        const mobIcon = document.getElementById('mobile-save-icon');
+        const mobLabel = document.getElementById('mobile-save-label');
+        const currentText = (label && label.textContent) || (mobLabel && mobLabel.textContent) || 'Save';
+        const saving = currentText === 'Save';
+
+        [
+            [icon, label],
+            [mobIcon, mobLabel]
+        ].forEach(([ic, lb]) => {
+            if (!ic || !lb) return;
+            if (saving) {
+                ic.textContent = 'bookmark_added';
+                ic.classList.add('text-emerald-600');
+                lb.textContent = 'Saved';
             } else {
-                icon.textContent = 'bookmark';
-                icon.classList.remove('text-emerald-600');
-                label.textContent = 'Save';
-                if (window.snapyToast) window.snapyToast('Removed from bookmarks.', { mood: 'info', title: 'Unsaved' });
+                ic.textContent = 'bookmark';
+                ic.classList.remove('text-emerald-600');
+                lb.textContent = 'Save';
+            }
+        });
+
+        if (window.snapyToast) {
+            if (saving) {
+                window.snapyToast('Saved to your review bookmarks!', { mood: 'happy', title: 'Bookmarked' });
+            } else {
+                window.snapyToast('Removed from bookmarks.', { mood: 'info', title: 'Unsaved' });
             }
         }
     };

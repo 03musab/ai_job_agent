@@ -19,36 +19,36 @@
             </p>
         </div>
 
-        <!-- Action Bar: Fast Actions & Tool Triggers -->
-        <div id="outreach-action-bar" class="flex items-center gap-2 flex-wrap sm:flex-nowrap shrink-0 w-full xl:w-auto">
+        <!-- Action Bar: 44px Mobile Touch Grid & Desktop Action Strip -->
+        <div id="outreach-action-bar" class="grid grid-cols-2 sm:flex sm:items-center gap-2 sm:flex-wrap xl:flex-nowrap shrink-0 w-full xl:w-auto">
             <!-- 1. AI Recruiter Search Trigger -->
             <button type="button" @click="activePanel = (activePanel === 'scraper' ? null : 'scraper')"
                 :class="activePanel === 'scraper' ? 'bg-primary text-on-primary shadow-xs' : 'bg-primary/10 text-primary border border-primary/30 hover:bg-primary hover:text-on-primary'"
-                class="px-3.5 py-2 font-semibold rounded-xl transition-all flex items-center gap-1.5 text-[12px] cursor-pointer whitespace-nowrap shadow-2xs">
-                <span class="material-symbols-outlined text-[17px]">radar</span>
+                class="col-span-2 sm:col-span-1 min-h-[44px] sm:min-h-0 px-3.5 py-2.5 sm:py-2 font-semibold rounded-xl transition-all flex items-center justify-center gap-1.5 text-[12.5px] sm:text-[12px] cursor-pointer whitespace-nowrap shadow-2xs active:scale-[0.98]">
+                <span class="material-symbols-outlined text-[18px] sm:text-[17px]">radar</span>
                 <span>Find Recruiters (AI)</span>
             </button>
 
             <!-- 2. Manual Add Contact -->
             <button type="button" @click="activePanel = (activePanel === 'manual' ? null : 'manual')"
                 :class="activePanel === 'manual' ? 'bg-surface-container-high border-primary text-primary' : 'bg-surface border-outline-variant text-on-surface hover:border-primary/50 hover:bg-surface-container'"
-                class="px-3 py-2 font-medium border rounded-xl transition-colors flex items-center gap-1.5 text-[12px] cursor-pointer whitespace-nowrap shadow-2xs">
-                <span class="material-symbols-outlined text-[17px]">person_add</span>
+                class="min-h-[44px] sm:min-h-0 px-3 py-2.5 sm:py-2 font-medium border rounded-xl transition-colors flex items-center justify-center gap-1.5 text-[12.5px] sm:text-[12px] cursor-pointer whitespace-nowrap shadow-2xs active:scale-[0.98]">
+                <span class="material-symbols-outlined text-[18px] sm:text-[17px]">person_add</span>
                 <span>+ Add Contact</span>
             </button>
 
             <!-- 3. Upload CSV -->
             <button type="button" @click="activePanel = (activePanel === 'csv' ? null : 'csv')"
                 :class="activePanel === 'csv' ? 'bg-surface-container-high border-primary text-primary' : 'bg-surface border-outline-variant text-on-surface hover:border-primary/50 hover:bg-surface-container'"
-                class="px-3 py-2 font-medium border rounded-xl transition-colors flex items-center gap-1.5 text-[12px] cursor-pointer whitespace-nowrap shadow-2xs">
-                <span class="material-symbols-outlined text-[17px]">upload_file</span>
+                class="min-h-[44px] sm:min-h-0 px-3 py-2.5 sm:py-2 font-medium border rounded-xl transition-colors flex items-center justify-center gap-1.5 text-[12.5px] sm:text-[12px] cursor-pointer whitespace-nowrap shadow-2xs active:scale-[0.98]">
+                <span class="material-symbols-outlined text-[18px] sm:text-[17px]">upload_file</span>
                 <span>Import CSV</span>
             </button>
 
             <!-- 4. Message Templates Bridge -->
             <a href="{{ url_for('message_vault') }}"
-               class="px-3 py-2 bg-surface border border-outline-variant text-on-surface font-medium rounded-xl hover:border-primary/50 hover:text-primary transition-colors flex items-center gap-1.5 text-[12px] whitespace-nowrap shadow-2xs">
-                <span class="material-symbols-outlined text-[17px]">drafts</span>
+               class="min-h-[44px] sm:min-h-0 px-3 py-2.5 sm:py-2 bg-surface border border-outline-variant text-on-surface font-medium rounded-xl hover:border-primary/50 hover:text-primary transition-colors flex items-center justify-center gap-1.5 text-[12.5px] sm:text-[12px] whitespace-nowrap shadow-2xs active:scale-[0.98]">
+                <span class="material-symbols-outlined text-[18px] sm:text-[17px]">drafts</span>
                 <span>Templates</span>
             </a>
 
@@ -56,9 +56,9 @@
 
             <!-- Clear All Directory Contacts (High Contrast & Visible in Light & Dark Mode) -->
             <form action="{{ url_for('delete_all_personal_contacts') }}" method="POST"
-                onsubmit="return window.snapyConfirmForm(event, this, 'Clear all saved contacts from your directory?', { mood: 'sad', title: 'Snapy · Clear Directory', subtext: 'All personal saved contacts will be permanently removed.', confirmText: 'Clear All', cancelText: 'Keep Contacts', destructive: true });" class="inline shrink-0">
+                onsubmit="return window.snapyConfirmForm(event, this, 'Clear all saved contacts from your directory?', { mood: 'sad', title: 'Snapy · Clear Directory', subtext: 'All personal saved contacts will be permanently removed.', confirmText: 'Clear All', cancelText: 'Keep Contacts', destructive: true });" class="w-full sm:w-auto shrink-0">
                 <button type="submit"
-                    class="px-2.5 py-1.5 rounded-xl border border-rose-200/80 dark:border-rose-900/60 bg-rose-50/60 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/50 hover:border-rose-300 dark:hover:border-rose-700 transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs font-medium text-[11px] font-data-mono"
+                    class="w-full sm:w-auto min-h-[44px] sm:min-h-0 px-2.5 py-2 sm:py-1.5 rounded-xl border border-rose-200/80 dark:border-rose-900/60 bg-rose-50/60 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/50 hover:border-rose-300 dark:hover:border-rose-700 transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs font-medium text-[12px] sm:text-[11px] font-data-mono"
                     title="Clear all saved contacts">
                     <span class="material-symbols-outlined text-[16px]">delete_sweep</span>
                     <span>Clear All</span>
@@ -345,11 +345,11 @@
                     </div>
 
                     <!-- Actions -->
-                    <div class="w-full sm:w-36 flex items-center justify-end gap-1.5 sm:pl-3 pt-1 sm:pt-0 border-t sm:border-t-0 border-outline-variant/40 shrink-0">
+                    <div class="w-full sm:w-36 flex items-center justify-end gap-1.5 sm:pl-3 pt-2 sm:pt-0 border-t sm:border-t-0 border-outline-variant/40 shrink-0">
                         {% if contact.email %}
                         <button type="button" onclick="openSendMessageModal('{{ contact.full_name|escape }}', '{{ contact.email|escape }}', '{{ (contact.company or '')|escape }}', '{{ (contact.title or '')|escape }}')"
-                            class="px-3 py-1.5 rounded-xl bg-primary hover:bg-emerald-600 text-on-primary font-semibold text-[11px] transition-all shadow-xs flex items-center gap-1 cursor-pointer">
-                            <span class="material-symbols-outlined text-[14px]">send</span>
+                            class="flex-1 sm:flex-initial min-h-[44px] sm:min-h-0 px-3.5 sm:px-3 py-2 sm:py-1.5 rounded-xl bg-primary hover:bg-emerald-600 text-on-primary font-semibold text-[12.5px] sm:text-[11px] transition-all shadow-xs flex items-center justify-center gap-1 cursor-pointer">
+                            <span class="material-symbols-outlined text-[16px] sm:text-[14px]">send</span>
                             <span>Message</span>
                         </button>
                         {% endif %}
@@ -359,12 +359,12 @@
                             data-contact-company="{{ (contact.company or '')|escape }}"
                             data-contact-notes="{{ contact.notes|escape if contact.notes else '' }}"
                             onclick="openNoteModal(this)"
-                            class="p-1.5 text-on-surface-variant hover:text-on-surface rounded-lg hover:bg-surface-container transition-colors cursor-pointer" title="Contact Notes & Reminder">
-                            <span class="material-symbols-outlined text-[17px]">edit_note</span>
+                            class="w-11 h-11 sm:w-auto sm:h-auto sm:p-1.5 flex items-center justify-center text-on-surface-variant hover:text-on-surface rounded-xl sm:rounded-lg border border-outline-variant sm:border-0 hover:bg-surface-container transition-colors cursor-pointer" title="Contact Notes & Reminder">
+                            <span class="material-symbols-outlined text-[19px] sm:text-[17px]">edit_note</span>
                         </button>
                         <form action="{{ url_for('delete_contact', contact_id=contact.id) }}" method="POST" onsubmit="return window.snapyConfirmForm(event, this, 'Delete this contact?', { mood: 'sad', title: 'Snapy · Delete Contact', confirmText: 'Delete', cancelText: 'Keep', destructive: true });" class="inline">
-                            <button type="submit" class="p-1.5 text-on-surface-variant/70 hover:text-rose-600 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer" title="Remove">
-                                <span class="material-symbols-outlined text-[17px]">delete</span>
+                            <button type="submit" class="w-11 h-11 sm:w-auto sm:h-auto sm:p-1.5 flex items-center justify-center text-on-surface-variant/70 hover:text-rose-600 rounded-xl sm:rounded-lg border border-outline-variant sm:border-0 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer" title="Remove">
+                                <span class="material-symbols-outlined text-[19px] sm:text-[17px]">delete</span>
                             </button>
                         </form>
                     </div>
@@ -390,13 +390,14 @@
 
 </div>
 
-<!-- Modal: Send Direct Outreach Message (Dual Pane Composer & Live Preview) -->
-<div id="send-message-modal" class="fixed inset-0 hidden z-[9999] flex items-center justify-center p-3 sm:p-4" role="dialog" aria-modal="true">
+<!-- Modal: Send Direct Outreach Message (Bottom Sheet on Mobile, Dual Pane Composer on Desktop) -->
+<div id="send-message-modal" class="mobile-bottom-modal fixed inset-0 hidden z-[9999] flex items-end sm:items-center justify-center p-0 sm:p-4" role="dialog" aria-modal="true">
     <div class="fixed inset-0 bg-black/60 backdrop-blur-sm" onclick="closeSendMessageModal()"></div>
-    <div class="relative mx-auto border border-outline-variant w-full max-w-4xl rounded-2xl bg-surface z-10 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+    <div class="mobile-bottom-modal-card relative mx-auto border border-outline-variant w-full sm:max-w-4xl rounded-t-3xl sm:rounded-2xl bg-surface z-10 shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] pb-safe sm:pb-0">
+        <div class="sm:hidden pt-2.5 pb-0.5 flex justify-center bg-surface-container-low shrink-0"><div class="mobile-sheet-handle"></div></div>
         
         <!-- Header -->
-        <div class="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-outline-variant/60 flex justify-between items-center bg-surface-container-low shrink-0">
+        <div class="px-4 sm:px-6 py-3 sm:py-4 border-b border-outline-variant/60 flex justify-between items-center bg-surface-container-low shrink-0">
             <div class="flex items-center gap-3 min-w-0">
                 <div class="w-8 h-8 rounded-xl bg-primary/10 border border-primary/25 text-primary flex items-center justify-center shadow-2xs shrink-0">
                     <span class="material-symbols-outlined text-[18px]">forward_to_inbox</span>
@@ -406,7 +407,7 @@
                     <p class="text-[11.5px] sm:text-[12px] text-on-surface-variant truncate">Personalized direct message with live inbox rendering preview</p>
                 </div>
             </div>
-            <button type="button" onclick="closeSendMessageModal()" class="text-on-surface-variant hover:text-on-surface p-1 rounded-lg shrink-0">
+            <button type="button" onclick="closeSendMessageModal()" aria-label="Close composer" class="w-11 h-11 sm:w-auto sm:h-auto -mr-2 sm:mr-0 rounded-xl sm:rounded-lg flex items-center justify-center text-on-surface-variant hover:text-on-surface sm:p-1 shrink-0 cursor-pointer">
                 <span class="material-symbols-outlined text-[20px]">close</span>
             </button>
         </div>
@@ -534,9 +535,10 @@
 </div>
 
 <!-- Modal: Edit Note & Follow-Up Reminder -->
-<div id="note-modal" class="fixed inset-0 hidden z-[9999] flex items-center justify-center p-4" role="dialog" aria-modal="true">
+<div id="note-modal" class="mobile-bottom-modal fixed inset-0 hidden z-[9999] flex items-end sm:items-center justify-center p-0 sm:p-4" role="dialog" aria-modal="true">
     <div class="fixed inset-0 bg-black/60 backdrop-blur-sm" onclick="closeNoteModal()"></div>
-    <div class="relative mx-auto p-5 border border-outline-variant w-full max-w-md rounded-2xl bg-surface z-10 shadow-2xl space-y-4">
+    <div class="mobile-bottom-modal-card relative mx-auto p-5 pb-safe sm:pb-5 border border-outline-variant w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-surface z-10 shadow-2xl space-y-4 max-h-[88dvh] overflow-y-auto">
+        <div class="sm:hidden flex justify-center -mt-2 -mb-1"><div class="mobile-sheet-handle"></div></div>
         <div class="flex justify-between items-start border-b border-outline-variant/60 pb-2.5 gap-3">
             <div class="min-w-0">
                 <div class="flex items-center gap-2">
@@ -544,8 +546,8 @@
                 </div>
                 <p id="note-contact-subtitle" class="text-[11.5px] text-on-surface-variant truncate">Keep private notes about calls, interview rounds, and follow-ups.</p>
             </div>
-            <button type="button" onclick="closeNoteModal()" class="text-on-surface-variant hover:text-on-surface p-1 rounded-lg cursor-pointer" title="Close">
-                <span class="material-symbols-outlined text-[18px]">close</span>
+            <button type="button" onclick="closeNoteModal()" aria-label="Close notes" class="w-11 h-11 sm:w-auto sm:h-auto -mr-2 sm:mr-0 rounded-xl sm:rounded-lg flex items-center justify-center text-on-surface-variant hover:text-on-surface sm:p-1 cursor-pointer" title="Close">
+                <span class="material-symbols-outlined text-[20px] sm:text-[18px]">close</span>
             </button>
         </div>
         <form id="note-form" class="space-y-3.5">
@@ -1013,6 +1015,7 @@ function openSendMessageModal(name, email, company, title) {
     }
 
     document.getElementById('send-message-modal').classList.remove('hidden');
+    if (window.innerWidth < 640 && typeof window.lockMobileScroll === 'function') window.lockMobileScroll();
 }
 
 function applyTemplateToModal(selectElem) {
@@ -1049,6 +1052,7 @@ function applyTemplateToModal(selectElem) {
 
 function closeSendMessageModal() {
     document.getElementById('send-message-modal').classList.add('hidden');
+    if (typeof window.releaseMobileScrollLock === 'function') window.releaseMobileScrollLock();
 }
 
 function _toLocalDatetimeInputValue(dateObj) {
@@ -1087,6 +1091,7 @@ function openNoteModal(button) {
     if (syncCb) syncCb.checked = true;
     document.getElementById('note-save-status').textContent = '';
     document.getElementById('note-modal').classList.remove('hidden');
+    if (window.innerWidth < 640 && typeof window.lockMobileScroll === 'function') window.lockMobileScroll();
 
     // Load any existing scheduled reminder for this contact
     fetch(`/api/contacts/${contactId}/reminder`)
@@ -1103,6 +1108,7 @@ function openNoteModal(button) {
 }
 function closeNoteModal() {
     document.getElementById('note-modal').classList.add('hidden');
+    if (typeof window.releaseMobileScrollLock === 'function') window.releaseMobileScrollLock();
 }
 
 // Auto-open and pre-fill recruiter search when navigated from job card with ?company=...

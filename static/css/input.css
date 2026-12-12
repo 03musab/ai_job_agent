@@ -637,6 +637,31 @@ html.mobile-keyboard-open {
     -webkit-overflow-scrolling: touch;
 }
 
+@keyframes mobileModalSlideUp {
+    from {
+        transform: translateY(24px);
+        opacity: 0.92;
+    }
+    to {
+        transform: translateY(0);
+        opacity: 1;
+    }
+}
+
+@media (max-width: 639px) {
+    .mobile-bottom-modal-card {
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
+        animation: mobileModalSlideUp 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .mobile-bottom-modal-card {
+        animation: none !important;
+    }
+}
+
 html.mobile-sheet-open,
 html.mobile-sheet-open body {
     overflow: hidden !important;
