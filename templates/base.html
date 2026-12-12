@@ -104,7 +104,8 @@
                   }
               };
 
-              if (!document.startViewTransition || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+              const isMobileOrTouch = window.innerWidth < 1024 || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+              if (isMobileOrTouch || !document.startViewTransition || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
                   applyTheme();
                   return;
               }
@@ -314,9 +315,41 @@
             </div>
         </div>
 
-        <!-- Right: Search, User Info, Theme Toggle, Profile Menu -->
+        <!-- Right: Mobile Scan Action, User Info, Notifications, Theme Toggle, Profile Menu -->
         <div class="flex items-center gap-1.5 md:gap-3.5">
             {% if current_user.is_authenticated %}
+                {% if current_user.role == 'recruiter' %}
+                <!-- Mobile Top Bar Quick Post Job Pill (Zero conflict with bottom-center browser controls) -->
+                <a href="{{ url_for('recruiter_post_job') }}"
+                   id="mobile-top-post-job-btn"
+                   class="md:hidden min-h-[38px] px-3 py-1.5 rounded-xl bg-primary text-on-primary hover:bg-emerald-600 font-semibold text-[12px] inline-flex items-center gap-1 shadow-xs active:scale-95 transition-all shrink-0 whitespace-nowrap">
+                    <span class="material-symbols-outlined text-[16px]">add</span>
+                    <span>Post Job</span>
+                </a>
+                {% else %}
+                <!-- Mobile Top Bar Quick Scan Pill (Always 1 tap away, never conflicts with bottom-center scroll-to-top) -->
+                <button type="button"
+                        id="mobile-top-scan-btn"
+                        onclick="if (window.triggerMobileJobScan) window.triggerMobileJobScan('scan');"
+                        aria-label="Scan for fresh jobs"
+                        class="md:hidden min-h-[38px] px-3 py-1.5 rounded-xl font-semibold text-[12px] inline-flex items-center gap-1.5 shadow-xs active:scale-95 transition-all shrink-0 whitespace-nowrap cursor-pointer border"
+                        :class="($store.scanState && !$store.scanState.active && $store.scanState.cooldownRemaining > 0)
+                            ? 'bg-tertiary-container text-on-tertiary-container border-tertiary/40'
+                            : 'bg-primary text-on-primary border-primary/40 hover:bg-emerald-600'">
+                    <span class="material-symbols-outlined text-[16px]"
+                          :class="($store.scanState && $store.scanState.active) ? 'animate-spin' : ''"
+                          x-text="($store.scanState && $store.scanState.active)
+                              ? 'progress_activity'
+                              : (($store.scanState && $store.scanState.cooldownRemaining > 0) ? 'hourglass_top' : 'radar')">radar</span>
+                    <span class="tabular-nums"
+                          x-text="($store.scanState && $store.scanState.active)
+                              ? (($store.scanState.progress || 0) + '%')
+                              : (($store.scanState && $store.scanState.cooldownRemaining > 0)
+                                  ? ($store.scanState.cooldownRemaining + 's')
+                                  : 'Scan')">Scan</span>
+                </button>
+                {% endif %}
+
                 <span class="font-data-mono text-[10px] text-on-surface-variant tracking-wider hidden sm:inline-block uppercase px-2 py-0.5 rounded bg-surface-container-high/60 border border-outline-variant/40 max-w-[180px] truncate align-middle" title="{{ current_user.username }} ({{ current_user.role }})">
                     {{ current_user.username }} ({{ current_user.role }})
                 </span>
@@ -529,6 +562,21 @@
             window.releaseMobileScrollLock = function() {
                 document.documentElement.classList.remove('mobile-sheet-open');
                 document.body.style.overflow = '';
+            };
+
+            window.triggerMobileJobScan = function(tab) {
+                var targetTab = tab || 'scan';
+                window.dispatchEvent(new CustomEvent('jobsnap:close-sheets'));
+                var normPath = (window.location.pathname || '/').replace(/\/+$/, '').toLowerCase();
+                if (normPath === '/dashboard') {
+                    setTimeout(function() {
+                        window.dispatchEvent(new CustomEvent('jobsnap:open-scan-sheet', { detail: { tab: targetTab } }));
+                    }, 0);
+                } else if (typeof window.spaNavigate === 'function') {
+                    window.spaNavigate('/dashboard?open_scan=1', true);
+                } else {
+                    window.location.href = '/dashboard?open_scan=1';
+                }
             };
 
             function isTextEntryElement(el) {

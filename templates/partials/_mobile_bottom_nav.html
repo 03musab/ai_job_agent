@@ -30,18 +30,18 @@
      @page:loaded.window="closeMore()"
      @keydown.escape.window="if (moreOpen) closeMore()">
 
-    <!-- Bottom Tab Bar (5-Slot Native Chrome) -->
+    <!-- Bottom Tab Bar (Clean 4-Tab Native Chrome — Zero Bottom-Center Protrusion) -->
     <nav id="mobile-bottom-nav"
          aria-label="Mobile primary navigation"
-         class="md:hidden fixed bottom-0 inset-x-0 z-[90] bg-surface/95 backdrop-blur-xl border-t border-outline-variant shadow-[0_-8px_28px_rgba(0,0,0,0.12)] transition-transform duration-200 ease-out"
+         class="md:hidden fixed bottom-0 inset-x-0 z-[90] bg-surface/95 backdrop-blur-xl border-t border-outline-variant shadow-[0_-6px_22px_rgba(0,0,0,0.08)] transition-transform duration-200 ease-out"
          style="padding-bottom: env(safe-area-inset-bottom, 0px);">
 
-        <div class="grid grid-cols-5 items-end h-[64px] px-1 max-w-xl mx-auto">
+        <div class="grid grid-cols-4 items-center h-[60px] px-1.5 max-w-xl mx-auto">
             {% if current_user.role == 'recruiter' %}
                 <!-- 1. Console -->
                 <a href="{{ url_for('recruiter_dashboard') }}"
                    data-mobile-tab="console"
-                   class="mobile-tab-item flex flex-col items-center justify-center gap-0.5 min-h-[52px] py-1.5 rounded-xl transition-colors active:scale-95 {{ 'mobile-tab-active text-primary' if request.endpoint == 'recruiter_dashboard' else 'text-on-surface-variant' }}"
+                   class="mobile-tab-item flex flex-col items-center justify-center gap-0.5 min-h-[50px] py-1.5 rounded-xl transition-colors active:scale-95 {{ 'mobile-tab-active text-primary' if request.endpoint == 'recruiter_dashboard' else 'text-on-surface-variant' }}"
                    {% if request.endpoint == 'recruiter_dashboard' %}aria-current="page"{% endif %}>
                     <span class="material-symbols-outlined text-[22px] leading-none">dashboard</span>
                     <span class="font-body-sm text-[10.5px] font-semibold leading-tight tracking-tight">Console</span>
@@ -50,28 +50,16 @@
                 <!-- 2. Outreach -->
                 <a href="{{ url_for('outreach_studio') }}"
                    data-mobile-tab="outreach"
-                   class="mobile-tab-item flex flex-col items-center justify-center gap-0.5 min-h-[52px] py-1.5 rounded-xl transition-colors active:scale-95 {{ 'mobile-tab-active text-primary' if request.endpoint in ['outreach_studio', 'people_radar'] else 'text-on-surface-variant' }}"
+                   class="mobile-tab-item flex flex-col items-center justify-center gap-0.5 min-h-[50px] py-1.5 rounded-xl transition-colors active:scale-95 {{ 'mobile-tab-active text-primary' if request.endpoint in ['outreach_studio', 'people_radar'] else 'text-on-surface-variant' }}"
                    {% if request.endpoint in ['outreach_studio', 'people_radar'] %}aria-current="page"{% endif %}>
                     <span class="material-symbols-outlined text-[22px] leading-none">send</span>
                     <span class="font-body-sm text-[10.5px] font-semibold leading-tight tracking-tight">Outreach</span>
                 </a>
 
-                <!-- 3. Elevated Post Job CTA -->
-                <a href="{{ url_for('recruiter_post_job') }}"
-                   id="mobile-tab-post-job-btn"
-                   data-mobile-tab="post-job"
-                   class="mobile-tab-item flex flex-col items-center justify-end pb-1.5 min-h-[56px] relative active:scale-95 transition-transform"
-                   {% if request.endpoint in ['recruiter_post_job', 'post_job'] %}aria-current="page"{% endif %}>
-                    <span class="-mt-4 w-12 h-12 rounded-2xl bg-primary text-on-primary shadow-lg shadow-primary/30 border-2 border-surface flex items-center justify-center">
-                        <span class="material-symbols-outlined text-[24px]">add</span>
-                    </span>
-                    <span class="font-data-mono text-[10px] font-bold text-primary mt-0.5 leading-none tracking-tight">Post Job</span>
-                </a>
-
-                <!-- 4. Company -->
+                <!-- 3. Company -->
                 <a href="{{ url_for('recruiter_company') }}"
                    data-mobile-tab="company"
-                   class="mobile-tab-item flex flex-col items-center justify-center gap-0.5 min-h-[52px] py-1.5 rounded-xl transition-colors active:scale-95 {{ 'mobile-tab-active text-primary' if request.endpoint == 'recruiter_company' else 'text-on-surface-variant' }}"
+                   class="mobile-tab-item flex flex-col items-center justify-center gap-0.5 min-h-[50px] py-1.5 rounded-xl transition-colors active:scale-95 {{ 'mobile-tab-active text-primary' if request.endpoint == 'recruiter_company' else 'text-on-surface-variant' }}"
                    {% if request.endpoint == 'recruiter_company' %}aria-current="page"{% endif %}>
                     <span class="material-symbols-outlined text-[22px] leading-none">apartment</span>
                     <span class="font-body-sm text-[10.5px] font-semibold leading-tight tracking-tight">Company</span>
@@ -80,7 +68,7 @@
                 <!-- 1. Jobs -->
                 <a href="{{ url_for('dashboard') }}"
                    data-mobile-tab="jobs"
-                   class="mobile-tab-item flex flex-col items-center justify-center gap-0.5 min-h-[52px] py-1.5 rounded-xl transition-colors active:scale-95 {{ 'mobile-tab-active text-primary' if request.endpoint == 'dashboard' else 'text-on-surface-variant' }}"
+                   class="mobile-tab-item flex flex-col items-center justify-center gap-0.5 min-h-[50px] py-1.5 rounded-xl transition-colors active:scale-95 {{ 'mobile-tab-active text-primary' if request.endpoint == 'dashboard' else 'text-on-surface-variant' }}"
                    {% if request.endpoint == 'dashboard' %}aria-current="page"{% endif %}>
                     <span class="material-symbols-outlined text-[22px] leading-none">work_outline</span>
                     <span class="font-body-sm text-[10.5px] font-semibold leading-tight tracking-tight">Jobs</span>
@@ -89,50 +77,23 @@
                 <!-- 2. Outreach -->
                 <a href="{{ url_for('outreach_studio') }}"
                    data-mobile-tab="outreach"
-                   class="mobile-tab-item flex flex-col items-center justify-center gap-0.5 min-h-[52px] py-1.5 rounded-xl transition-colors active:scale-95 {{ 'mobile-tab-active text-primary' if request.endpoint in ['outreach_studio', 'people_radar'] else 'text-on-surface-variant' }}"
+                   class="mobile-tab-item flex flex-col items-center justify-center gap-0.5 min-h-[50px] py-1.5 rounded-xl transition-colors active:scale-95 {{ 'mobile-tab-active text-primary' if request.endpoint in ['outreach_studio', 'people_radar'] else 'text-on-surface-variant' }}"
                    {% if request.endpoint in ['outreach_studio', 'people_radar'] %}aria-current="page"{% endif %}>
                     <span class="material-symbols-outlined text-[22px] leading-none">send</span>
                     <span class="font-body-sm text-[10.5px] font-semibold leading-tight tracking-tight">Outreach</span>
                 </a>
 
-                <!-- 3. Elevated Center Scan Trigger (Live Global ScanState Store) -->
-                <button type="button"
-                        id="mobile-tab-scan-btn"
-                        @click="triggerScan()"
-                        aria-label="Scan for fresh jobs"
-                        class="flex flex-col items-center justify-end pb-1.5 min-h-[56px] relative active:scale-95 transition-transform cursor-pointer focus:outline-none">
-                    <span class="-mt-4 w-12 h-12 rounded-2xl border-2 border-surface flex items-center justify-center shadow-lg transition-all relative"
-                          :class="($store.scanState && $store.scanState.active)
-                              ? 'bg-primary text-on-primary shadow-primary/40 ring-4 ring-primary/25'
-                              : (($store.scanState && $store.scanState.cooldownRemaining > 0)
-                                  ? 'bg-tertiary-container text-on-tertiary-container border-tertiary/40 shadow-black/10'
-                                  : 'bg-primary text-on-primary shadow-primary/30')">
-                        <span class="material-symbols-outlined text-[23px]"
-                              :class="($store.scanState && $store.scanState.active) ? 'animate-spin' : ''"
-                              x-text="($store.scanState && $store.scanState.active)
-                                  ? 'progress_activity'
-                                  : (($store.scanState && $store.scanState.cooldownRemaining > 0) ? 'hourglass_top' : 'radar')">radar</span>
-                    </span>
-                    <span class="font-data-mono text-[10px] font-bold mt-0.5 leading-none tracking-tight tabular-nums"
-                          :class="($store.scanState && !$store.scanState.active && $store.scanState.cooldownRemaining > 0) ? 'text-tertiary' : 'text-primary'"
-                          x-text="($store.scanState && $store.scanState.active)
-                              ? (($store.scanState.progress || 0) + '%')
-                              : (($store.scanState && $store.scanState.cooldownRemaining > 0)
-                                  ? ($store.scanState.cooldownRemaining + 's')
-                                  : 'Scan')">Scan</span>
-                </button>
-
-                <!-- 4. Roadmap -->
+                <!-- 3. Roadmap -->
                 <a href="{{ url_for('learning_path') }}"
                    data-mobile-tab="roadmap"
-                   class="mobile-tab-item flex flex-col items-center justify-center gap-0.5 min-h-[52px] py-1.5 rounded-xl transition-colors active:scale-95 {{ 'mobile-tab-active text-primary' if request.endpoint in ['learning_path', 'skill_gap'] else 'text-on-surface-variant' }}"
+                   class="mobile-tab-item flex flex-col items-center justify-center gap-0.5 min-h-[50px] py-1.5 rounded-xl transition-colors active:scale-95 {{ 'mobile-tab-active text-primary' if request.endpoint in ['learning_path', 'skill_gap'] else 'text-on-surface-variant' }}"
                    {% if request.endpoint in ['learning_path', 'skill_gap'] %}aria-current="page"{% endif %}>
                     <span class="material-symbols-outlined text-[22px] leading-none">route</span>
                     <span class="font-body-sm text-[10.5px] font-semibold leading-tight tracking-tight">Roadmap</span>
                 </a>
             {% endif %}
 
-            <!-- 5. More / Account Unified Sheet Trigger -->
+            <!-- 4. More / Account Unified Sheet Trigger -->
             <button type="button"
                     id="mobile-tab-more-btn"
                     data-mobile-tab="more"
@@ -140,7 +101,7 @@
                     aria-controls="mobile-more-sheet"
                     :aria-expanded="moreOpen"
                     aria-label="Account and more menu"
-                    class="mobile-tab-item flex flex-col items-center justify-center gap-0.5 min-h-[52px] py-1.5 rounded-xl transition-colors active:scale-95 cursor-pointer {{ 'mobile-tab-active text-primary' if is_more_route else 'text-on-surface-variant' }}"
+                    class="mobile-tab-item flex flex-col items-center justify-center gap-0.5 min-h-[50px] py-1.5 rounded-xl transition-colors active:scale-95 cursor-pointer {{ 'mobile-tab-active text-primary' if is_more_route else 'text-on-surface-variant' }}"
                     :class="moreOpen ? 'mobile-tab-active text-primary' : ''">
                 <span class="w-[22px] h-[22px] rounded-full bg-primary/15 border border-primary/40 flex items-center justify-center font-data-mono text-[10px] font-bold text-primary overflow-hidden shrink-0">
                     {% if current_user_avatar_url %}

@@ -253,8 +253,27 @@ def test_mobile_scan_sheet_keyboard_spa_theme_and_snapy_clearance(live_mobile_se
     )
     try:
         page.goto(f"{base_url}/dashboard", wait_until="domcontentloaded")
-        page.wait_for_selector("#mobile-tab-scan-btn", timeout=8000)
+        page.wait_for_selector("#mobile-top-scan-btn", timeout=8000)
         page.wait_for_timeout(300)
+
+        # 0. Verify bottom nav has 4 flat tabs (no bottom-center scan button) and top scan pill is in top navbar
+        nav_layout = page.evaluate(
+            """() => {
+                const topBtn = document.getElementById('mobile-top-scan-btn');
+                const navItems = document.querySelectorAll('#mobile-bottom-nav .mobile-tab-item');
+                const tr = topBtn ? topBtn.getBoundingClientRect() : null;
+                return {
+                    tabCount: navItems.length,
+                    hasBottomScan: Boolean(document.getElementById('mobile-tab-scan-btn')),
+                    topBtnTop: tr ? tr.top : 999,
+                    topBtnRight: tr ? tr.right : 999,
+                    innerWidth: window.innerWidth
+                };
+            }"""
+        )
+        assert nav_layout["tabCount"] == 4, nav_layout
+        assert nav_layout["hasBottomScan"] is False, nav_layout
+        assert nav_layout["topBtnTop"] < 56 and nav_layout["topBtnRight"] <= nav_layout["innerWidth"], nav_layout
 
         # 1. Verify zero bounding-box overlap between #mobile-bottom-nav and #snapDockRoot
         overlap = page.evaluate(
@@ -274,23 +293,48 @@ def test_mobile_scan_sheet_keyboard_spa_theme_and_snapy_clearance(live_mobile_se
         assert not overlap.get("error"), overlap
         assert overlap["overlaps"] is False, f"Snapy dock overlaps bottom nav: {overlap}"
 
-        # 2. Tap center Scan button -> opens Scan Jobs Bottom Sheet & locks body scroll
-        page.click("#mobile-tab-scan-btn")
+        # 2. Tap Top Navbar Scan button -> opens Scan Jobs Bottom Sheet FULL-WIDTH ON-SCREEN & locks body scroll
+        page.click("#mobile-top-scan-btn")
         page.wait_for_timeout(300)
         sheet_state = page.evaluate(
             """() => {
                 const sheet = document.getElementById('seeker-scan-sheet');
                 const rect = sheet ? sheet.getBoundingClientRect() : null;
                 return {
-                    visible: Boolean(sheet && getComputedStyle(sheet).display !== 'none' && rect && rect.height > 100),
+                    visible: Boolean(sheet && getComputedStyle(sheet).display !== 'none'),
+                    width: rect ? rect.width : 0,
+                    height: rect ? rect.height : 0,
+                    top: rect ? rect.top : -999,
+                    bottom: rect ? rect.bottom : -999,
+                    innerWidth: window.innerWidth,
+                    innerHeight: window.innerHeight,
                     locked: document.documentElement.classList.contains('mobile-sheet-open')
                 };
             }"""
         )
         assert sheet_state["visible"] is True, f"Scan sheet did not open: {sheet_state}"
+        assert sheet_state["width"] >= sheet_state["innerWidth"] - 2, f"Scan sheet trapped at 0px/narrow width: {sheet_state}"
+        assert sheet_state["top"] >= 20 and sheet_state["bottom"] <= sheet_state["innerHeight"] + 2, f"Scan sheet offscreen: {sheet_state}"
+        assert sheet_state["height"] > 200, f"Scan sheet too short: {sheet_state}"
         assert sheet_state["locked"] is True, f"Scroll lock not applied: {sheet_state}"
 
+        # 2b. Verify Scan submission actually triggers POST /start_scrape and reveals #hero-progress-container
+        scrape_payloads = []
+        def _intercept_scrape(route):
+            scrape_payloads.append(route.request.post_data or "")
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body='{"task_id": "test-task-123", "next_cooldown_seconds": 120}',
+            )
+        def _intercept_sse(route):
+            route.fulfill(status=200, content_type="text/event-stream", body='data: {"percent": 25, "message": "Scraping live roles...", "state": "PROGRESS"}\n\n')
+
+        page.route("**/start_scrape", _intercept_scrape)
+        page.route("**/task_progress_stream/**", _intercept_sse)
+
         # 3. Focus #search_terms -> fontSize >= 16px & html.mobile-keyboard-open hides bottom nav
+        page.fill("#search_terms", "Python")
         page.focus("#search_terms")
         page.wait_for_timeout(200)
         kb_state = page.evaluate(
@@ -307,8 +351,16 @@ def test_mobile_scan_sheet_keyboard_spa_theme_and_snapy_clearance(live_mobile_se
         assert kb_state["kbOpen"] is True, f"Keyboard class not toggled on focus: {kb_state}"
         assert kb_state["navTransform"] != "none", f"Bottom nav was not translated offscreen: {kb_state}"
 
-        # Blur input to restore bottom nav
-        page.evaluate("document.activeElement && document.activeElement.blur()")
+        # Submit scan from inside the sheet -> POST /start_scrape fires, sheet closes, #hero-progress-container shows
+        page.click("#scrape-btn")
+        page.wait_for_timeout(350)
+        assert len(scrape_payloads) == 1 and "search_terms=Python" in scrape_payloads[0], f"Scan did not submit: {scrape_payloads}"
+        assert page.locator("#hero-progress-container").is_visible(), "Hero progress container did not become visible after starting scan"
+        page.unroute("**/start_scrape")
+        page.unroute("**/task_progress_stream/**")
+
+        # Re-open Scan sheet via top button to verify spaNavigate resets scroll lock
+        page.click("#mobile-top-scan-btn")
         page.wait_for_timeout(200)
 
         # 4. Navigate via spaNavigate while Scan Sheet is open -> scroll lock MUST reset
@@ -325,29 +377,29 @@ def test_mobile_scan_sheet_keyboard_spa_theme_and_snapy_clearance(live_mobile_se
         assert after_spa["sheetLocked"] is False, f"Scroll lock leaked after spaNavigate: {after_spa}"
         assert after_spa["bodyOverflow"] == "", f"body.style.overflow leaked after spaNavigate: {after_spa}"
 
-        # 5. Global scanState store reflects state on /profile (non-dashboard page)
-        tab_cooldown_text = page.evaluate(
+        # 5. Global scanState store reflects state in #mobile-top-scan-btn on /profile (non-dashboard page)
+        page.evaluate(
             """() => {
                 window.JobSnapScanStore.applyServerCooldown({ active: false, cooldown_remaining: 42, cooldown_seconds: 120, completed_count: 1 });
-                return document.getElementById('mobile-tab-scan-btn')?.innerText || '';
             }"""
         )
         page.wait_for_timeout(150)
-        tab_cooldown_text = page.locator("#mobile-tab-scan-btn").inner_text()
+        tab_cooldown_text = page.locator("#mobile-top-scan-btn").inner_text()
         assert "42s" in tab_cooldown_text or "41s" in tab_cooldown_text, f"Global scanState not reflected on /profile: {tab_cooldown_text}"
 
         # Reset cooldown so subsequent checks stay clean
         page.evaluate("window.JobSnapScanStore.applyServerCooldown({ active: false, cooldown_remaining: 0, cooldown_seconds: 0, completed_count: 1 })")
 
-        # 6. Visiting /dashboard?open_scan=1 opens Scan Sheet AND strips ?open_scan=1
+        # 6. Visiting /dashboard?open_scan=1 opens Scan Sheet ON-SCREEN AND strips ?open_scan=1
         page.goto(f"{base_url}/dashboard?open_scan=1", wait_until="domcontentloaded")
         page.wait_for_timeout(450)
         deep_link_state = page.evaluate(
             """() => {
                 const sheet = document.getElementById('seeker-scan-sheet');
+                const rect = sheet ? sheet.getBoundingClientRect() : null;
                 return {
                     search: window.location.search,
-                    visible: Boolean(sheet && getComputedStyle(sheet).display !== 'none')
+                    visible: Boolean(sheet && getComputedStyle(sheet).display !== 'none' && rect && rect.width >= window.innerWidth - 2)
                 };
             }"""
         )
@@ -358,24 +410,32 @@ def test_mobile_scan_sheet_keyboard_spa_theme_and_snapy_clearance(live_mobile_se
         page.keyboard.press("Escape")
         page.wait_for_timeout(200)
 
-        # 7. Toggling dark mode syncs <meta name="theme-color"> (#faf8f5 <-> #090a0f)
+        # 7. Toggling dark mode on mobile is instant (no view-transition text shrink) and syncs <meta name="theme-color">
         initial_theme = page.evaluate(
             """() => ({
                 isDark: document.documentElement.classList.contains('dark'),
-                themeColor: document.querySelector('meta[name="theme-color"]')?.getAttribute('content')
+                themeColor: document.querySelector('meta[name="theme-color"]')?.getAttribute('content'),
+                h1Size: parseFloat(getComputedStyle(document.querySelector('h1')).fontSize),
+                bodySize: parseFloat(getComputedStyle(document.body).fontSize)
             })"""
         )
         assert initial_theme["themeColor"] == ("#090a0f" if initial_theme["isDark"] else "#faf8f5")
 
         page.click("#global-theme-toggle-btn")
-        page.wait_for_timeout(250)
+        page.wait_for_timeout(80)
         toggled_theme = page.evaluate(
             """() => ({
                 isDark: document.documentElement.classList.contains('dark'),
-                themeColor: document.querySelector('meta[name="theme-color"]')?.getAttribute('content')
+                transitioning: document.documentElement.classList.contains('theme-transitioning'),
+                themeColor: document.querySelector('meta[name="theme-color"]')?.getAttribute('content'),
+                h1Size: parseFloat(getComputedStyle(document.querySelector('h1')).fontSize),
+                bodySize: parseFloat(getComputedStyle(document.body).fontSize)
             })"""
         )
         assert toggled_theme["isDark"] != initial_theme["isDark"]
+        assert toggled_theme["transitioning"] is False, "Mobile theme toggle must skip view transition to prevent text shrink"
+        assert toggled_theme["h1Size"] == initial_theme["h1Size"], f"H1 text size shifted on theme toggle: {initial_theme} -> {toggled_theme}"
+        assert toggled_theme["bodySize"] == initial_theme["bodySize"], f"Body text size shifted on theme toggle: {initial_theme} -> {toggled_theme}"
         assert toggled_theme["themeColor"] == ("#090a0f" if toggled_theme["isDark"] else "#faf8f5")
     finally:
         context.close()

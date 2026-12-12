@@ -162,7 +162,8 @@ def test_seeker_dashboard_adaptive_launchpad_and_single_search_form(isolated_mob
     html0 = r0.data.decode("utf-8")
 
     assert 'id="mobile-bottom-nav"' in html0
-    assert 'id="mobile-tab-scan-btn"' in html0
+    assert 'id="mobile-top-scan-btn"' in html0
+    assert 'id="mobile-tab-scan-btn"' not in html0
     assert 'id="mobile-more-sheet"' in html0
     # Account tab vs More sheet conflict resolved: authenticated navbar omits #mobile-menu
     assert 'id="mobile-menu"' not in html0
@@ -213,6 +214,7 @@ def test_recruiter_renders_recruiter_bottom_nav_and_more_sheet(isolated_mobile_c
     html = resp.data.decode("utf-8")
 
     assert 'id="mobile-bottom-nav"' in html
-    assert 'id="mobile-tab-post-job-btn"' in html
+    assert 'id="mobile-top-post-job-btn"' in html
+    assert 'id="mobile-tab-post-job-btn"' not in html
     assert 'id="mobile-more-sheet"' in html
     assert 'id="mobile-menu"' not in html
