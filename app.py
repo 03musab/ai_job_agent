@@ -4,6 +4,7 @@ import concurrent.futures
 import csv
 import datetime
 import difflib
+import gzip
 import hashlib
 import hmac
 import html
@@ -322,7 +323,8 @@ def make_celery(app):
 # Initialize Flask app (top-level, so it's imported by all processes)
 app = Flask(__name__)
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
-app.config['TEMPLATES_AUTO_RELOAD'] = True
+app.config['TEMPLATES_AUTO_RELOAD'] = os.environ.get('FLASK_DEBUG', '0').lower() in ('1', 'true', 'yes')
+app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 86400
 app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-production')
 app.config['SESSION_COOKIE_HTTPONLY'] = True
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
@@ -576,6 +578,23 @@ def _enforce_maintenance_mode():
     return resp
 
 
+_GZIP_MIMETYPES = frozenset({
+    'text/html',
+    'text/css',
+    'text/plain',
+    'text/javascript',
+    'application/javascript',
+    'application/json',
+    'image/svg+xml',
+})
+_GZIP_STATIC_PASSTHROUGH_TYPES = frozenset({
+    'text/css',
+    'text/javascript',
+    'application/javascript',
+    'image/svg+xml',
+})
+
+
 @app.after_request
 def _add_security_headers(response):
     response.headers.setdefault('X-Content-Type-Options', 'nosniff')
@@ -584,13 +603,45 @@ def _add_security_headers(response):
     response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
     if request.is_secure or os.environ.get('FLASK_ENV') == 'production':
         response.headers.setdefault('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
-    if request.endpoint != 'static':
+    if request.endpoint == 'static':
+        response.headers['Cache-Control'] = 'public, max-age=86400'
+    else:
         response.headers['Cache-Control'] = 'private, no-store, no-cache, must-revalidate, max-age=0'
         response.headers['Pragma'] = 'no-cache'
         response.headers['Expires'] = '0'
         vary = response.headers.get('Vary', '')
         if 'cookie' not in vary.lower():
             response.headers['Vary'] = f"{vary}, Cookie".strip(', ') if vary else 'Cookie'
+
+    # Transparent gzip compression for clients that advertise Accept-Encoding: gzip
+    accept_enc = (request.headers.get('Accept-Encoding') or '').lower()
+    if (
+        'gzip' in accept_enc
+        and 200 <= response.status_code < 300
+        and 'Content-Encoding' not in response.headers
+        and response.mimetype in _GZIP_MIMETYPES
+    ):
+        try:
+            can_compress = (not response.is_streamed) and (not response.direct_passthrough)
+            if not can_compress and response.mimetype in _GZIP_STATIC_PASSTHROUGH_TYPES:
+                clen = response.content_length
+                if clen is not None and 1024 <= clen <= 2 * 1024 * 1024:
+                    response.direct_passthrough = False
+                    can_compress = True
+            if can_compress:
+                raw_body = response.get_data()
+                if len(raw_body) >= 1024:
+                    compressed = gzip.compress(raw_body, compresslevel=5)
+                    if len(compressed) < len(raw_body):
+                        response.set_data(compressed)
+                        response.headers['Content-Encoding'] = 'gzip'
+                        response.headers['Content-Length'] = str(len(compressed))
+                        vary = response.headers.get('Vary', '')
+                        if 'accept-encoding' not in vary.lower():
+                            response.headers['Vary'] = f"{vary}, Accept-Encoding".strip(', ') if vary else 'Accept-Encoding'
+        except Exception:
+            pass
+
     return response
 
 def _redis_ssl_cert_reqs():
