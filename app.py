@@ -546,6 +546,82 @@ def _is_maintenance_mode() -> bool:
     return os.environ.get('MAINTENANCE_MODE', '').strip().lower() in ('1', 'true', 'yes', 'on')
 
 
+def _get_csrf_token() -> str:
+    """Return per-session CSRF token for authenticated state-mutating requests."""
+    tok = session.get('csrf_token')
+    if not tok:
+        tok = secrets.token_urlsafe(32)
+        session['csrf_token'] = tok
+    return tok
+
+
+def _is_same_origin_header(header_val: str) -> bool:
+    """Return True if an Origin or Referer header matches the current request host."""
+    if not header_val:
+        return True
+    try:
+        parsed_hdr = urlsplit(header_val)
+        parsed_req = urlsplit(request.host_url)
+        if not parsed_hdr.netloc:
+            return False
+        return parsed_hdr.netloc.lower() == parsed_req.netloc.lower()
+    except Exception:
+        return False
+
+
+@app.before_request
+def _enforce_csrf_protection():
+    """Defense-in-depth CSRF protection for authenticated POST/PUT/PATCH/DELETE requests."""
+    if request.method not in ('POST', 'PUT', 'PATCH', 'DELETE'):
+        return None
+    if request.endpoint == 'static' or request.path.startswith('/static/'):
+        return None
+    # Machine-to-machine API-key requests do not rely on browser session cookies
+    if request.headers.get('X-Admin-Key') or request.headers.get('X-ATS-Sync-Secret'):
+        return None
+    try:
+        if not current_user or not current_user.is_authenticated:
+            return None
+    except Exception:
+        return None
+
+    wants_json = request.path.startswith('/api/') or request.is_json
+
+    # 1. Always reject explicit cross-origin requests (Origin / Sec-Fetch-Site)
+    origin = (request.headers.get('Origin') or '').strip()
+    if origin and origin.lower() != 'null' and not _is_same_origin_header(origin):
+        logger.warning("Blocked cross-origin CSRF attempt on %s from Origin=%s", request.path, origin[:120])
+        return (jsonify({'error': 'Cross-origin request blocked (CSRF protection).'}), 403) if wants_json else abort(403)
+
+    sec_fetch_site = (request.headers.get('Sec-Fetch-Site') or '').strip().lower()
+    if sec_fetch_site == 'cross-site':
+        logger.warning("Blocked cross-site CSRF attempt on %s", request.path)
+        return (jsonify({'error': 'Cross-site request blocked (CSRF protection).'}), 403) if wants_json else abort(403)
+
+    # 2. Enforce session CSRF token on all non-testing requests (or when explicitly enabled in tests)
+    csrf_enabled = app.config.get('CSRF_PROTECT_ENABLED', not app.config.get('TESTING'))
+    if not csrf_enabled:
+        return None
+
+    provided = (
+        request.headers.get('X-CSRFToken')
+        or request.headers.get('X-CSRF-Token')
+        or request.form.get('csrf_token')
+        or ''
+    ).strip()
+    if not provided and request.is_json:
+        payload = request.get_json(silent=True)
+        if isinstance(payload, dict):
+            provided = str(payload.get('csrf_token') or '').strip()
+
+    valid_tokens = [t for t in (session.get('csrf_token'), session.get('admin_csrf_token')) if t]
+    if not provided or not any(hmac.compare_digest(expected, provided) for expected in valid_tokens):
+        logger.warning("Blocked missing/invalid CSRF token on %s %s", request.method, request.path)
+        return (jsonify({'error': 'Invalid or missing CSRF token.'}), 403) if wants_json else abort(403)
+
+    return None
+
+
 @app.before_request
 def _enforce_maintenance_mode():
     if not _is_maintenance_mode():
@@ -1277,7 +1353,10 @@ def tech_icon_url_filter(skill_name: Optional[str]) -> Optional[str]:
 
 @app.context_processor
 def inject_now():
-    return {'now': datetime.datetime.utcnow()}
+    return {
+        'now': datetime.datetime.utcnow(),
+        'global_csrf_token': _get_csrf_token(),
+    }
 
 
 

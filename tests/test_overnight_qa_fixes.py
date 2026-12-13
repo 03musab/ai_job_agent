@@ -233,6 +233,67 @@ class OvernightQAFixesTestCase(unittest.TestCase):
         self.assertIn("max-age=86400", resp_css.headers.get("Cache-Control", ""))
         self.assertLess(len(resp_css.data), 25000)
 
+    def test_09_global_csrf_blocks_cross_origin_and_missing_token(self):
+        from unittest.mock import patch
+        from werkzeug.security import generate_password_hash
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            db_path = os.path.join(tmp, "csrf_test.db")
+            orig_init = app_mod.JobDatabase.__init__
+
+            def _tmp_jdb_init(this, db_path_arg=db_path):
+                orig_init(this, db_path)
+
+            orig_enabled = self.app.config.get("CSRF_PROTECT_ENABLED")
+            try:
+                with patch.object(app_mod.JobDatabase, "__init__", _tmp_jdb_init):
+                    jdb = app_mod.JobDatabase()
+                    jdb.add_user(
+                        "csrf_user",
+                        generate_password_hash("StrongPass1!"),
+                        role="seeker",
+                        email="csrf@example.test",
+                        account_status="active",
+                        onboarding_completed=True,
+                    )
+                    self.app.config["CSRF_PROTECT_ENABLED"] = True
+                    r_login = self.client.post("/login", data={"username": "csrf_user", "password": "StrongPass1!"})
+                    self.assertIn(r_login.status_code, (200, 302))
+                    with self.client.session_transaction() as sess:
+                        sess["csrf_token"] = "valid-session-csrf-token-123"
+
+                    # 1. Cross-origin Origin header must be blocked with 403
+                    r_origin = self.client.post(
+                        "/api/notifications/read-all",
+                        json={},
+                        headers={"Origin": "https://evil.example", "X-CSRFToken": "valid-session-csrf-token-123"},
+                    )
+                    self.assertEqual(r_origin.status_code, 403)
+
+                    # 2. Cross-site Sec-Fetch-Site must be blocked with 403
+                    r_sec = self.client.post(
+                        "/api/notifications/read-all",
+                        json={},
+                        headers={"Sec-Fetch-Site": "cross-site", "X-CSRFToken": "valid-session-csrf-token-123"},
+                    )
+                    self.assertEqual(r_sec.status_code, 403)
+
+                    # 3. Missing CSRF token when enabled must be blocked with 403
+                    r_missing = self.client.post("/api/notifications/read-all", json={})
+                    self.assertEqual(r_missing.status_code, 403)
+
+                    # 4. Valid same-origin + matching X-CSRFToken passes CSRF gate (not 403)
+                    r_ok = self.client.post(
+                        "/api/notifications/read-all",
+                        json={},
+                        headers={"X-CSRFToken": "valid-session-csrf-token-123", "Origin": "http://localhost"},
+                    )
+                    self.assertNotEqual(r_ok.status_code, 403)
+            finally:
+                if orig_enabled is None:
+                    self.app.config.pop("CSRF_PROTECT_ENABLED", None)
+                else:
+                    self.app.config["CSRF_PROTECT_ENABLED"] = orig_enabled
+
 
 if __name__ == "__main__":
     unittest.main()

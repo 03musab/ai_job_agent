@@ -7,6 +7,77 @@
     <title>{% block title %}{{ title | default('AI JobSnap - Smart Career Copilot') }}{% endblock %}</title>
     <meta name="description" content="{% block meta_description %}{{ og_description | default('Automate your job search with multi-source scraping, resume-aware relevance scoring, outreach generation, and scheduled application reports.') }}{% endblock %}">
     <meta id="theme-color-meta" name="theme-color" content="#faf8f5">
+    <meta name="csrf-token" content="{{ global_csrf_token }}">
+    <script id="global-csrf-wire">
+        (function() {
+            var getTok = function() {
+                var m = document.querySelector('meta[name="csrf-token"]');
+                return m ? m.getAttribute('content') || '' : '';
+            };
+            var isMutating = function(m) {
+                var u = (m || 'GET').toUpperCase();
+                return u === 'POST' || u === 'PUT' || u === 'PATCH' || u === 'DELETE';
+            };
+            var isSameOrigin = function(url) {
+                if (!url) return true;
+                try {
+                    var parsed = new URL(url, window.location.origin);
+                    return parsed.origin === window.location.origin;
+                } catch (e) { return true; }
+            };
+            if (typeof window.fetch === 'function') {
+                var origFetch = window.fetch.bind(window);
+                window.fetch = function(input, init) {
+                    init = init || {};
+                    var url = typeof input === 'string' ? input : (input && input.url) || '';
+                    var method = init.method || (typeof input === 'object' && input && input.method) || 'GET';
+                    if (isMutating(method) && isSameOrigin(url)) {
+                        var tok = getTok();
+                        if (tok) {
+                            var headers = new Headers(init.headers || (typeof input === 'object' && input && input.headers) || {});
+                            if (!headers.has('X-CSRFToken') && !headers.has('X-CSRF-Token')) {
+                                headers.set('X-CSRFToken', tok);
+                            }
+                            init = Object.assign({}, init, { headers: headers });
+                        }
+                    }
+                    return origFetch(input, init);
+                };
+            }
+            if (window.XMLHttpRequest && XMLHttpRequest.prototype) {
+                var origOpen = XMLHttpRequest.prototype.open;
+                var origSend = XMLHttpRequest.prototype.send;
+                XMLHttpRequest.prototype.open = function(method, url) {
+                    this._csrfMethod = method;
+                    this._csrfUrl = url;
+                    return origOpen.apply(this, arguments);
+                };
+                XMLHttpRequest.prototype.send = function() {
+                    if (isMutating(this._csrfMethod) && isSameOrigin(this._csrfUrl)) {
+                        var tok = getTok();
+                        if (tok) {
+                            try { this.setRequestHeader('X-CSRFToken', tok); } catch (e) {}
+                        }
+                    }
+                    return origSend.apply(this, arguments);
+                };
+            }
+            document.addEventListener('submit', function(e) {
+                var form = e.target;
+                if (!form || form.tagName !== 'FORM') return;
+                if ((form.getAttribute('method') || 'get').toUpperCase() !== 'POST') return;
+                if (!isSameOrigin(form.getAttribute('action') || '')) return;
+                if (form.querySelector('input[name="csrf_token"]')) return;
+                var tok = getTok();
+                if (!tok) return;
+                var hidden = document.createElement('input');
+                hidden.type = 'hidden';
+                hidden.name = 'csrf_token';
+                hidden.value = tok;
+                form.appendChild(hidden);
+            }, true);
+        })();
+    </script>
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="mobile-web-app-capable" content="yes">
