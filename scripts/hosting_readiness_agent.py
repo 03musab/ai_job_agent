@@ -48,28 +48,29 @@ def audit_workspace():
         "fix": "Ensure Dockerfile, docker-compose.yml, and .dockerignore exist."
     })
 
-    # 3. Cloud Platform Blueprints (render.yaml & railway.json)
+    # 3. Cloud Platform Blueprints (Heroku Procfile+start.sh or Render/Railway blueprints)
     has_render = os.path.exists("render.yaml")
     has_railway = os.path.exists("railway.json")
-    blueprints_ready = has_render and has_railway
+    has_heroku = os.path.exists("Procfile") and os.path.exists("start.sh")
+    blueprints_ready = (has_render and has_railway) or has_heroku
     checks.append({
         "id": "CLOUD_BLUEPRINTS",
-        "title": "Cloud Platform Blueprints (Render & Railway)",
+        "title": "Cloud Platform Blueprints (Heroku / Render / Railway)",
         "passed": blueprints_ready,
         "impact": "HIGH",
-        "details": "render.yaml and railway.json exist for automated 1-click cloud deployment with managed Redis & Web workers." if blueprints_ready else "Missing render.yaml or railway.json.",
-        "fix": "Provide render.yaml and railway.json blueprints."
+        "details": "Deployment blueprint present (Heroku Procfile + start.sh or Render/Railway)." if blueprints_ready else "Missing Procfile+start.sh or render.yaml/railway.json.",
+        "fix": "Provide Procfile + start.sh (Heroku) or render.yaml and railway.json blueprints."
     })
 
-    # 4. Runtime Specification (runtime.txt)
-    has_runtime = os.path.exists("runtime.txt")
+    # 4. Runtime Specification (.python-version or runtime.txt)
+    has_runtime = os.path.exists(".python-version") or os.path.exists("runtime.txt")
     checks.append({
         "id": "RUNTIME_PYTHON",
-        "title": "Python Runtime Pinning (runtime.txt)",
+        "title": "Python Runtime Pinning (.python-version / runtime.txt)",
         "passed": has_runtime,
         "impact": "MEDIUM",
-        "details": "runtime.txt explicitly pins python-3.12.8 for cloud buildpacks." if has_runtime else "runtime.txt missing; cloud buildpacks will guess Python version.",
-        "fix": "Create runtime.txt with `python-3.12.8`."
+        "details": "Python version is explicitly pinned for cloud buildpacks." if has_runtime else "Missing .python-version / runtime.txt; cloud buildpacks will guess Python version.",
+        "fix": "Create .python-version or runtime.txt pinning Python 3.12."
     })
 
     # 5. Environment Secrets Template (.env.example)

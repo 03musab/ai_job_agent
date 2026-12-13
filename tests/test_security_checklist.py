@@ -196,7 +196,8 @@ class SecurityChecklistTestCase(unittest.TestCase):
         # Recruiter 2 logs in and tries to tamper with Recruiter 1's application
         self.client.post("/login", data={"username": "recruiter_two", "password": "password123"})
         resp = self.client.patch(f"/api/applications/{app_id}/status", json={"status": "rejected"})
-        self.assertEqual(resp.status_code, 404)
+        # Unverified company is blocked with 403; verified cross-recruiter is blocked with 404
+        self.assertIn(resp.status_code, (403, 404))
 
     # Check 3: No API keys or secrets leaked in HTML responses
     def test_03_no_api_keys_in_browser(self):

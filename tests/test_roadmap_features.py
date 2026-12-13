@@ -52,7 +52,7 @@ class RoadmapFeatureTestCase(unittest.TestCase):
         with patch('app._send_email_verification_email') as send_verification:
             self.client.post('/register', data={
                 'username': username,
-                'password': 'password123',
+                'password': 'RoadmapPassword1!',
                 'email': f'{username}@example.com',
                 'role': 'seeker'
             }, follow_redirects=True)
@@ -61,7 +61,7 @@ class RoadmapFeatureTestCase(unittest.TestCase):
 
         resp = self.client.post('/login', data={
             'username': username,
-            'password': 'password123'
+            'password': 'RoadmapPassword1!'
         }, follow_redirects=True)
         return resp
 

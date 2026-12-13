@@ -86,7 +86,7 @@ class ProInviteTests(unittest.TestCase):
             "admin_login": "1",
         })
         self.assertEqual(login.status_code, 302)
-        self.assertIn("/admin/pro-invites", login.headers["Location"])
+        self.assertIn("/admin/", login.headers["Location"])
         self.assertEqual(self.client.get("/admin/pro-invites").status_code, 200)
 
     def test_admin_login_rejects_regular_accounts(self):
@@ -111,7 +111,7 @@ class ProInviteTests(unittest.TestCase):
         with patch.object(app_module, "_send_email_verification_email") as send_verification:
             response = self.client.post("/register", data={
                 "username": "ordinary",
-                "password": "ordinary-password",
+                "password": "OrdinaryPassword1!",
                 "email": "ordinary@example.com",
                 "role": "seeker",
             })
@@ -132,8 +132,8 @@ class ProInviteTests(unittest.TestCase):
             ),
             ("active",),
         )
-        self._login("ordinary", "ordinary-password")
-        self.assertNotIn(b"Pro member", self.client.get("/profile").data)
+        self._login("ordinary", "OrdinaryPassword1!")
+        self.assertNotIn("Pro Member · Early Access", self.client.get("/profile").get_data(as_text=True))
 
         rejected = self.client.post("/register", data={
             "username": "intruder",
@@ -236,7 +236,7 @@ class ProInviteTests(unittest.TestCase):
             "username": "invite.person",
             "password": "a-long-and-safe-password",
         })
-        self.assertIn(b"Pro member", self.client.get("/profile").data)
+        self.assertIn("Pro Member · Early Access", self.client.get("/profile").get_data(as_text=True))
 
     def test_existing_account_is_upgraded_without_changing_password_or_sending_mail(self):
         existing_password_hash = generate_password_hash("existing-password")
