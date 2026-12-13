@@ -3685,30 +3685,61 @@ class JobDatabase:
                 params.extend([user_id, status_filter])
 
         if location_filter and location_filter.strip():
-            loc_clean = location_filter.strip()
-            if loc_clean.lower() == 'remote':
-                query += " AND (location LIKE '%remote%' OR title LIKE '%remote%' OR description LIKE '%remote%' OR location LIKE '%wfh%')"
+            loc_clean = location_filter.strip().lower()
+            if loc_clean == 'remote':
+                query += " AND (LOWER(COALESCE(location, '')) LIKE '%remote%' OR LOWER(COALESCE(title, '')) LIKE '%remote%' OR LOWER(COALESCE(description, '')) LIKE '%remote%' OR LOWER(COALESCE(location, '')) LIKE '%wfh%')"
             else:
-                query += " AND location LIKE ?"
+                query += " AND LOWER(COALESCE(location, '')) LIKE ?"
                 params.append(f"%{loc_clean}%")
 
         if job_type_filter and job_type_filter != 'all':
-            query += " AND LOWER(job_type) LIKE ?"
+            query += " AND LOWER(COALESCE(job_type, '')) LIKE ?"
             params.append(f"%{job_type_filter.lower().strip()}%")
 
         if experience_filter and experience_filter != 'all':
             exp_clean = experience_filter.lower().strip()
+            _senior_title_sql = (
+                "LOWER(COALESCE(title, '')) LIKE '%senior%' OR LOWER(COALESCE(title, '')) LIKE '%sr.%' "
+                "OR LOWER(COALESCE(title, '')) LIKE '%sr %' OR LOWER(COALESCE(title, '')) LIKE '%lead%' "
+                "OR LOWER(COALESCE(title, '')) LIKE '%principal%' OR LOWER(COALESCE(title, '')) LIKE '%staff%' "
+                "OR LOWER(COALESCE(title, '')) LIKE '%architect%' OR LOWER(COALESCE(title, '')) LIKE '%director%' "
+                "OR LOWER(COALESCE(title, '')) LIKE '%manager%' OR LOWER(COALESCE(title, '')) LIKE '%head of%'"
+            )
+            _entry_title_sql = (
+                "LOWER(COALESCE(title, '')) LIKE '%junior%' OR LOWER(COALESCE(title, '')) LIKE '%jr.%' "
+                "OR LOWER(COALESCE(title, '')) LIKE '%fresher%' OR LOWER(COALESCE(title, '')) LIKE '%entry%' "
+                "OR LOWER(COALESCE(title, '')) LIKE '%intern%' OR LOWER(COALESCE(title, '')) LIKE '%trainee%' "
+                "OR LOWER(COALESCE(title, '')) LIKE '%graduate%' OR LOWER(COALESCE(title, '')) LIKE '%associate%'"
+            )
+            _entry_exp_sql = (
+                "LOWER(COALESCE(experience, '')) LIKE '%0-1%' OR LOWER(COALESCE(experience, '')) LIKE '%0–1%' "
+                "OR LOWER(COALESCE(experience, '')) LIKE '%0-2%' OR LOWER(COALESCE(experience, '')) LIKE '%0–2%' "
+                "OR LOWER(COALESCE(experience, '')) LIKE '%1-2%' OR LOWER(COALESCE(experience, '')) LIKE '%1–2%' "
+                "OR LOWER(COALESCE(experience, '')) LIKE '%0 yr%' OR LOWER(COALESCE(experience, '')) LIKE '%1 yr%' "
+                "OR LOWER(COALESCE(experience, '')) LIKE '%fresher%' OR LOWER(COALESCE(experience, '')) LIKE '%entry%' "
+                "OR LOWER(COALESCE(experience, '')) LIKE '%junior%' OR LOWER(COALESCE(experience, '')) LIKE '%intern%'"
+            )
             if exp_clean in ('entry', '0-2', '0_2', 'junior', 'fresher'):
-                query += " AND (min_experience_years <= 2 OR min_experience_years IS NULL OR title LIKE '%junior%' OR title LIKE '%fresher%' OR title LIKE '%entry%' OR title LIKE '%associate%')"
+                query += (
+                    f" AND ((min_experience_years IS NOT NULL AND min_experience_years <= 2)"
+                    f" OR (min_experience_years IS NULL AND NOT ({_senior_title_sql})"
+                    f" AND ({_entry_title_sql} OR {_entry_exp_sql})))"
+                )
             elif exp_clean in ('mid', '3-5', '3_5', 'intermediate'):
-                query += " AND ((min_experience_years BETWEEN 2 AND 5) OR (min_experience_years IS NULL AND title NOT LIKE '%senior%' AND title NOT LIKE '%lead%'))"
+                query += (
+                    f" AND ((min_experience_years IS NOT NULL AND min_experience_years BETWEEN 2 AND 5)"
+                    f" OR (min_experience_years IS NULL AND NOT ({_senior_title_sql}) AND NOT ({_entry_title_sql})))"
+                )
             elif exp_clean in ('senior', '6+', '6_plus', 'lead', 'architect'):
-                query += " AND (min_experience_years >= 5 OR title LIKE '%senior%' OR title LIKE '%lead%' OR title LIKE '%principal%' OR title LIKE '%staff%' OR title LIKE '%architect%')"
+                query += (
+                    f" AND ((min_experience_years IS NOT NULL AND min_experience_years >= 5)"
+                    f" OR (min_experience_years IS NULL AND ({_senior_title_sql})))"
+                )
 
         if salary_filter and salary_filter != 'all':
             sal_clean = salary_filter.lower().strip()
             if sal_clean in ('high', 'senior_scale', '25l+', '150k+'):
-                query += " AND (min_experience_years >= 5 OR title LIKE '%lead%' OR title LIKE '%senior%' OR title LIKE '%architect%')"
+                query += " AND (min_experience_years >= 5 OR LOWER(COALESCE(title, '')) LIKE '%lead%' OR LOWER(COALESCE(title, '')) LIKE '%senior%' OR LOWER(COALESCE(title, '')) LIKE '%architect%')"
             elif sal_clean in ('mid', '15l-25l', '100k-150k'):
                 query += " AND (min_experience_years BETWEEN 2 AND 5 OR min_experience_years IS NULL)"
             elif sal_clean in ('entry', '<15l', '<100k'):

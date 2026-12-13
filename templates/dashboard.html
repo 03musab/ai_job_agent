@@ -1648,10 +1648,37 @@
                     headerCount.innerHTML = newHeading.innerHTML;
                 }
 
-                const newFilterForm = doc.getElementById('filter-form');
-                const currentFilterForm = document.getElementById('filter-form');
-                if (newFilterForm && currentFilterForm) {
-                    currentFilterForm.innerHTML = newFilterForm.innerHTML;
+                // Sync filter values & badges WITHOUT replacing #filter-form.innerHTML
+                // (wiping innerHTML breaks Alpine x-show/x-cloak reactivity on mobile filter sheet!)
+                const syncFields = [
+                    'search_query', 'location_filter', 'status_filter', 'sort_order',
+                    'experience_filter', 'job_type_filter', 'salary_filter', 'sort_by'
+                ];
+                syncFields.forEach((fieldId) => {
+                    const nextEl = doc.getElementById(fieldId);
+                    const currEl = document.getElementById(fieldId);
+                    if (nextEl && currEl) {
+                        currEl.value = nextEl.value;
+                    }
+                });
+                const expVal = (document.getElementById('experience_filter')?.value || 'all');
+                const typeVal = (document.getElementById('job_type_filter')?.value || 'all');
+                const salVal = (document.getElementById('salary_filter')?.value || 'all');
+                const sortVal = (document.getElementById('sort_by')?.value || 'found_date');
+                const activeCount =
+                    (expVal && expVal !== 'all' ? 1 : 0) +
+                    (typeVal && typeVal !== 'all' ? 1 : 0) +
+                    (salVal && salVal !== 'all' ? 1 : 0) +
+                    (sortVal && sortVal !== 'found_date' ? 1 : 0);
+                const btnBadge = document.getElementById('active-filter-count-badge');
+                if (btnBadge) {
+                    btnBadge.textContent = String(activeCount);
+                    btnBadge.classList.toggle('hidden', activeCount <= 0);
+                }
+                const sheetBadge = document.getElementById('sheet-active-filter-badge');
+                if (sheetBadge) {
+                    sheetBadge.textContent = `${activeCount} active`;
+                    sheetBadge.classList.toggle('hidden', activeCount <= 0);
                 }
 
                 const newPipelineDock = doc.getElementById('pipeline-stage-dock');
@@ -1681,13 +1708,20 @@
             }
         }
 
+        window.submitDashboardFilters = (formEl) => {
+            const form = formEl || document.getElementById('filter-form');
+            if (!form) return;
+            const formData = new FormData(form);
+            const params = new URLSearchParams(formData);
+            params.set('page', '1');
+            fetchDashboardData(`/dashboard?${params.toString()}`);
+        };
+
         const filterForm = document.getElementById('filter-form');
         if (filterForm) {
             filterForm.addEventListener('submit', (e) => {
                 e.preventDefault();
-                const formData = new FormData(filterForm);
-                const params = new URLSearchParams(formData);
-                fetchDashboardData(`/dashboard?${params.toString()}`);
+                window.submitDashboardFilters(filterForm);
             });
         }
 

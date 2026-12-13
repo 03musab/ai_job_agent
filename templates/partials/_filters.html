@@ -28,6 +28,46 @@
          },
          toggleFilters() {
              this.showFilters ? this.closeFilters() : this.openFilters();
+         },
+         applyFilters() {
+             const form = document.getElementById('filter-form');
+             if (form && typeof window.submitDashboardFilters === 'function') {
+                 window.submitDashboardFilters(form);
+                 this.closeFilters();
+             } else if (form) {
+                 this.closeFilters();
+                 form.submit();
+             } else {
+                 this.closeFilters();
+             }
+         },
+         resetFilters() {
+             this.searchVal = '';
+             this.locVal = '';
+             const form = document.getElementById('filter-form');
+             if (form) {
+                 const resets = {
+                     search_query: '',
+                     location_filter: '',
+                     status_filter: 'all',
+                     sort_order: 'DESC',
+                     experience_filter: 'all',
+                     job_type_filter: 'all',
+                     salary_filter: 'all',
+                     sort_by: 'found_date'
+                 };
+                 Object.entries(resets).forEach(([id, val]) => {
+                     const el = document.getElementById(id);
+                     if (el) el.value = val;
+                 });
+                 if (typeof window.submitDashboardFilters === 'function') {
+                     window.submitDashboardFilters(form);
+                     this.closeFilters();
+                     return;
+                 }
+             }
+             this.closeFilters();
+             window.location.href = '{{ url_for("dashboard") }}';
          }
      }"
      @jobsnap:close-sheets.window="closeFilters()"
@@ -90,11 +130,10 @@
                     class="px-2.5 sm:px-3.5 py-2.5 min-h-[44px] md:min-h-0 border rounded-xl text-[12.5px] font-medium transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs active:scale-[0.98]">
                     <span class="material-symbols-outlined text-[17px]">tune</span>
                     <span>Filters</span>
-                    {% if active_filter_count > 0 %}
-                    <span id="active-filter-count-badge" class="font-data-mono text-[10px] min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-on-primary font-bold inline-flex items-center justify-center tabular-nums">
+                    <span id="active-filter-count-badge"
+                          class="font-data-mono text-[10px] min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-on-primary font-bold inline-flex items-center justify-center tabular-nums {{ '' if active_filter_count > 0 else 'hidden' }}">
                         {{ active_filter_count }}
                     </span>
-                    {% endif %}
                 </button>
             </div>
         </div>
@@ -137,11 +176,10 @@
                 <div class="flex items-center gap-2 text-on-surface text-[15px] md:text-[13px] font-bold">
                     <span class="material-symbols-outlined text-[18px] md:text-[16px] text-primary">tune</span>
                     <span>Filter Criteria</span>
-                    {% if active_filter_count > 0 %}
-                    <span class="font-data-mono text-[10px] px-1.5 py-0.5 rounded-full bg-primary/15 text-primary border border-primary/30 font-bold">
+                    <span id="sheet-active-filter-badge"
+                          class="font-data-mono text-[10px] px-1.5 py-0.5 rounded-full bg-primary/15 text-primary border border-primary/30 font-bold {{ '' if active_filter_count > 0 else 'hidden' }}">
                         {{ active_filter_count }} active
                     </span>
-                    {% endif %}
                 </div>
                 <button type="button" @click="closeFilters()" aria-label="Close filters"
                         class="w-11 h-11 md:w-7 md:h-7 -mr-2 md:mr-0 rounded-xl md:rounded-lg flex items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer">
@@ -196,11 +234,11 @@
 
             <!-- Drawer Footer Actions -->
             <div class="flex items-center justify-between gap-3 pt-3 md:pt-2 border-t border-outline-variant/60">
-                <a href="{{ url_for('dashboard') }}" @click="closeFilters()"
+                <a href="{{ url_for('dashboard') }}" @click.prevent.stop="resetFilters()"
                    class="min-h-[44px] md:min-h-0 px-3 md:px-0 inline-flex items-center justify-center rounded-xl md:rounded-none border border-outline-variant md:border-0 text-[13px] md:text-[12px] text-on-surface-variant hover:text-on-surface font-medium">
                     Reset filters
                 </a>
-                <button type="submit" @click="closeFilters()"
+                <button type="submit" id="apply-filters-btn" @click.prevent="applyFilters()"
                         class="flex-1 md:flex-initial min-h-[44px] md:min-h-0 px-5 md:px-4 py-2.5 md:py-1.5 bg-primary text-on-primary font-semibold text-[13.5px] md:text-[12px] rounded-xl hover:bg-emerald-600 transition-all shadow-xs cursor-pointer">
                     Apply Filters
                 </button>

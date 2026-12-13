@@ -294,6 +294,55 @@ class OvernightQAFixesTestCase(unittest.TestCase):
                 else:
                     self.app.config["CSRF_PROTECT_ENABLED"] = orig_enabled
 
+    def test_10_experience_filter_entry_mid_senior_accuracy(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            db_path = os.path.join(tmp, "exp_filter.db")
+            jdb = app_mod.JobDatabase(db_path)
+            uid = 1
+            sample_jobs = [
+                ("Junior Python Developer", "CoA", "Bengaluru", "0-2 years", 0, 2),
+                ("Software Engineering Intern", "CoB", "Bengaluru", "Fresher", None, None),
+                ("Software Engineer", "CoC", "Bengaluru", "3-5 years", 3, 5),
+                ("Backend Engineer", "CoD", "Bengaluru", "", None, None),
+                ("Senior Staff Engineer", "CoE", "Bengaluru", "7+ years", 7, None),
+                ("Principal Cloud Architect", "CoF", "Bengaluru", "", None, None),
+            ]
+            for idx, (title, comp, loc, exp_str, mn, mx) in enumerate(sample_jobs):
+                jdb.add_job(
+                    app_mod.Job(
+                        title=title, company=comp, location=loc, salary="N/A",
+                        link=f"https://example.test/{idx}", description="Python SQL",
+                        keywords=[], skills=["python"], experience=exp_str,
+                        job_type="Full-time", posted_date="Today", source="LinkedIn",
+                        deadline="", min_experience_years=mn, max_experience_years=mx,
+                    ),
+                    user_id=uid,
+                    sync_calendar=False,
+                )
+
+            entry_jobs, _ = jdb.get_jobs_for_user(uid, experience_filter="entry")
+            entry_titles = {j["title"] for j in entry_jobs}
+            self.assertIn("Junior Python Developer", entry_titles)
+            self.assertIn("Software Engineering Intern", entry_titles)
+            self.assertNotIn("Senior Staff Engineer", entry_titles)
+            self.assertNotIn("Principal Cloud Architect", entry_titles)
+            self.assertNotIn("Software Engineer", entry_titles)
+
+            mid_jobs, _ = jdb.get_jobs_for_user(uid, experience_filter="mid")
+            mid_titles = {j["title"] for j in mid_jobs}
+            self.assertIn("Software Engineer", mid_titles)
+            self.assertIn("Backend Engineer", mid_titles)
+            self.assertNotIn("Senior Staff Engineer", mid_titles)
+            self.assertNotIn("Principal Cloud Architect", mid_titles)
+            self.assertNotIn("Junior Python Developer", mid_titles)
+
+            senior_jobs, _ = jdb.get_jobs_for_user(uid, experience_filter="senior")
+            senior_titles = {j["title"] for j in senior_jobs}
+            self.assertIn("Senior Staff Engineer", senior_titles)
+            self.assertIn("Principal Cloud Architect", senior_titles)
+            self.assertNotIn("Junior Python Developer", senior_titles)
+            self.assertNotIn("Software Engineering Intern", senior_titles)
+
 
 if __name__ == "__main__":
     unittest.main()
