@@ -6,7 +6,7 @@
 
 {% block content %}
 <!-- Full-Screen Split Authentication Portal (Mobile Native Responsive) -->
-<div class="w-full min-h-[100dvh] flex flex-col lg:flex-row bg-white lg:bg-[#070c1e] m-0 p-0 relative">
+<main class="w-full min-h-[100dvh] flex flex-col lg:flex-row bg-white lg:bg-[#070c1e] m-0 p-0 relative">
 
     <!-- ============================================================== -->
     <!-- LEFT COLUMN: Crisp Form Surface (White Card with Pill Geometry) -->
@@ -264,19 +264,23 @@
         <!-- Bottom Pagination Dots & Legal Links -->
         <div class="pt-2 space-y-2.5">
             {% if not admin_login %}
-            <div class="flex items-center justify-center gap-2">
-                <button type="button" onclick="setAuthMode('login')" id="dotLogin" class="dot-indicator w-2.5 h-2.5 rounded-full bg-slate-900 cursor-pointer" title="Sign In"></button>
-                <button type="button" onclick="setAuthMode('register')" id="dotRegister" class="dot-indicator w-2.5 h-2.5 rounded-full bg-slate-300 hover:bg-slate-500 cursor-pointer" title="Create Account"></button>
+            <div class="flex items-center justify-center gap-1">
+                <button type="button" onclick="setAuthMode('login')" id="dotLoginBtn" class="w-6 h-6 inline-flex items-center justify-center rounded-full cursor-pointer" title="Sign In" aria-label="Sign In">
+                    <span id="dotLogin" class="dot-indicator w-2.5 h-2.5 rounded-full bg-slate-900"></span>
+                </button>
+                <button type="button" onclick="setAuthMode('register')" id="dotRegisterBtn" class="w-6 h-6 inline-flex items-center justify-center rounded-full cursor-pointer" title="Create Account" aria-label="Create Account">
+                    <span id="dotRegister" class="dot-indicator w-2.5 h-2.5 rounded-full bg-slate-300 hover:bg-slate-500"></span>
+                </button>
             </div>
             {% endif %}
-            <div class="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[11px] text-slate-400 font-medium">
-                <a href="https://jobsnap.me/" class="hover:text-slate-700 transition-colors">Home</a>
-                <span>·</span>
-                <a href="https://ats.jobsnap.me/" class="hover:text-slate-700 transition-colors">Free ATS Check</a>
-                <span>·</span>
-                <a href="{{ url_for('privacy') }}" class="hover:text-slate-700 transition-colors">Privacy Policy</a>
-                <span>·</span>
-                <a href="{{ url_for('terms') }}" class="hover:text-slate-700 transition-colors">Terms of Service</a>
+            <div class="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[11px] text-slate-600 font-medium">
+                <a href="https://jobsnap.me/" class="hover:text-slate-900 transition-colors">Home</a>
+                <span aria-hidden="true">·</span>
+                <a href="https://ats.jobsnap.me/" class="hover:text-slate-900 transition-colors">Free ATS Check</a>
+                <span aria-hidden="true">·</span>
+                <a href="{{ url_for('privacy') }}" class="hover:text-slate-900 transition-colors">Privacy Policy</a>
+                <span aria-hidden="true">·</span>
+                <a href="{{ url_for('terms') }}" class="hover:text-slate-900 transition-colors">Terms of Service</a>
             </div>
         </div>
 
@@ -392,18 +396,18 @@
         </div>
 
         <!-- Footer Micro-Telemetry -->
-        <div class="relative z-10 flex items-center justify-between text-[11px] text-white/50 border-t border-white/10 pt-3.5 font-data-mono">
+        <div class="relative z-10 flex items-center justify-between text-[11px] text-white/75 border-t border-white/10 pt-3.5 font-data-mono">
             <span>Enterprise v2.4 · Zero-Trust SSL</span>
             <div class="flex items-center gap-3">
-                <a href="{{ url_for('privacy') }}" class="hover:text-white/90 transition-colors">Privacy</a>
-                <span>·</span>
-                <a href="{{ url_for('terms') }}" class="hover:text-white/90 transition-colors">Terms</a>
+                <a href="{{ url_for('privacy') }}" class="hover:text-white transition-colors">Privacy</a>
+                <span aria-hidden="true">·</span>
+                <a href="{{ url_for('terms') }}" class="hover:text-white transition-colors">Terms</a>
             </div>
         </div>
 
     </div>
 
-</div>
+</main>
 
 <style>
 /* Professional Pure Fade Transitions */
@@ -755,8 +759,8 @@ function setAuthMode(mode) {
         if (signUpSec) signUpSec.className = "auth-panel auth-panel-active";
 
         // Active Dot State
-        if (dotLogin) dotLogin.className = "dot-indicator w-2.5 h-2.5 rounded-full bg-slate-300 hover:bg-slate-500 cursor-pointer";
-        if (dotRegister) dotRegister.className = "dot-indicator w-2.5 h-2.5 rounded-full bg-slate-900 cursor-pointer";
+        if (dotLogin) dotLogin.className = "dot-indicator w-2.5 h-2.5 rounded-full bg-slate-300 hover:bg-slate-500";
+        if (dotRegister) dotRegister.className = "dot-indicator w-2.5 h-2.5 rounded-full bg-slate-900";
 
         if (heroToggleText) heroToggleText.textContent = "Sign In";
         if (heroPromptLabel) heroPromptLabel.textContent = "Already have an account?";
@@ -778,8 +782,8 @@ function setAuthMode(mode) {
         if (signInSec) signInSec.className = "auth-panel auth-panel-active";
 
         // Active Dot State
-        if (dotLogin) dotLogin.className = "dot-indicator w-2.5 h-2.5 rounded-full bg-slate-900 cursor-pointer";
-        if (dotRegister) dotRegister.className = "dot-indicator w-2.5 h-2.5 rounded-full bg-slate-300 hover:bg-slate-500 cursor-pointer";
+        if (dotLogin) dotLogin.className = "dot-indicator w-2.5 h-2.5 rounded-full bg-slate-900";
+        if (dotRegister) dotRegister.className = "dot-indicator w-2.5 h-2.5 rounded-full bg-slate-300 hover:bg-slate-500";
 
         if (heroToggleText) heroToggleText.textContent = "Sign Up";
         if (heroPromptLabel) heroPromptLabel.textContent = "Not a member?";
