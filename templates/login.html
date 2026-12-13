@@ -116,7 +116,7 @@
                         {% endif %}
 
                         {% if not admin_login %}
-                        <div class="flex items-center gap-3 text-[10px] font-semibold text-slate-400 uppercase tracking-wider pt-0.5">
+                        <div class="flex items-center gap-3 text-[10px] font-semibold text-slate-600 uppercase tracking-wider pt-0.5">
                             <span class="h-px flex-1 bg-slate-200"></span><span>or</span><span class="h-px flex-1 bg-slate-200"></span>
                         </div>
 
@@ -241,7 +241,7 @@
                             <span>CREATE ACCOUNT</span>
                         </button>
 
-                        <div class="flex items-center gap-3 text-[10px] font-semibold text-slate-400 uppercase tracking-wider pt-0.5">
+                        <div class="flex items-center gap-3 text-[10px] font-semibold text-slate-600 uppercase tracking-wider pt-0.5">
                             <span class="h-px flex-1 bg-slate-200"></span><span>or</span><span class="h-px flex-1 bg-slate-200"></span>
                         </div>
                         <a href="{{ url_for('google_auth_start', mode='register') }}" id="googleSignupLink"

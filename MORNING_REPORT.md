@@ -20,7 +20,7 @@
 
 ## Top Findings: Fixed vs Open
 
-### Fixed on `overnight/2026-12-13` (7 Atomic Code Commits)
+### Fixed on `overnight/2026-12-13` (11 Atomic Code Commits)
 
 | # | Severity | Area | Finding | Fix & Commit |
 |---|---|---|---|---|
@@ -29,19 +29,18 @@
 | 3 | **HIGH** | Security / XSS | `templates/message_vault.html:39` rendered `{{ item.content | tojson | safe }}` inside a single-quoted JS attribute handler, allowing single-quote attribute breakout XSS. | Removed `| safe` and moved payload to safe `data-content` attribute read via `this.dataset.content` (`4981541`). Zero `|safe` filters remain across `templates/`. |
 | 4 | **HIGH** | Security / Upload & CSV | `upload_company_logo` skipped magic-byte image validation, `delete_company_logo` skipped `_is_path_within_dir`, and `api_export_recruiter_applications` lacked CSV formula neutralization (`=`, `+`, `-`, `@`). | Wired `_validate_uploaded_image`, `_is_path_within_dir`, and CSV cell prefix neutralization (`4981541`). |
 | 5 | **HIGH** | Security / Rate Limit & Headers | `_client_ip()` trusted raw leftmost `X-Forwarded-For` header (enabling trivial rate-limit bypass despite `ProxyFix(x_for=1)`), `_add_security_headers` lacked `Permissions-Policy` & production HSTS, 11 `hashlib.md5()` calls lacked `usedforsecurity=False`, and 3 `urlopen()` calls in `analytics_service.py` lacked scheme validation. | Switched `_client_ip()` to ProxyFix-resolved `request.remote_addr`, added `Permissions-Policy` & prod HSTS, added `usedforsecurity=False` to all 11 MD5 calls, added `_validate_http_url()` (`http`/`https` allowlist) (`fc05e25`). |
-| 6 | **HIGH** | Job-Scan Accuracy | Substring matching (`Java`→`JavaScript`, `Go`→`Google`/`Logistics`/`MongoDB`), unprofiled buzzword skill inflation, zero staleness penalty on 60–150d ghost jobs, `0/10` cross-board dedupe, `7/12` salary currency accuracy (Indian/EU/AU cities labeled `$`), and `max(58, ...)` enrichment floor. | Added boundary-aware `_term_in_text`, loaded user resume skills into `EnhancedJobScraper`, added zero-domain-overlap gate, seniority-overreach & staleness decay, `canonical_job_hash_parts()`, word-boundary US salary detection, and honest `enrich_job_data()` scoring (`4163a68`). |
-| 7 | **MEDIUM** | Performance / DB & HTTP | All 8 hot DB queries performed full table `SCAN`s (3 with `TEMP B-TREE`), `OutreachDatabase.get_campaigns_with_analytics()` ran N+1 SQL queries, no HTTP gzip compression (`/dashboard` = 596 KB raw), static assets served with `Cache-Control: no-cache`, and `TEMPLATES_AUTO_RELOAD=True` unconditionally enabled. | Added 14 composite SQLite/Postgres indexes, batched campaign analytics into 2 queries (`63ec689`), added level-5 HTTP gzip compression, `public, max-age=86400` on `/static`, `FLASK_DEBUG`-gated template reload, and 8 unit tests in `tests/test_overnight_qa_fixes.py` (`4bd86a2`). |
+| 6 | **HIGH** | Security / Deserialization | `app.py` used `pickle.load()` / `pickle.dump()` for local Google OAuth tokens (Bandit `B301` ×3, `B403` ×1). | Removed `import pickle` completely; migrated to JSON `token.json` via `Credentials.from_authorized_user_file()` & `creds.to_json()` (`e0f8448`). |
+| 7 | **MEDIUM** | Security / Global CSRF | Non-admin authenticated POST/PUT/PATCH/DELETE endpoints relied only on `SameSite=Lax` without server-side CSRF validation. | Added `_enforce_csrf_protection()` before_request hook (Origin/Sec-Fetch-Site + constant-time `csrf_token` validation) and auto-wired `fetch`/`XMLHttpRequest`/POST `<form>` token injection in `templates/base.html` (`6a5ce2b`). |
+| 8 | **HIGH** | Job-Scan Accuracy | Substring matching (`Java`→`JavaScript`, `Go`→`Google`/`Logistics`/`MongoDB`), unprofiled buzzword skill inflation, zero staleness penalty on 60–150d ghost jobs, `0/10` cross-board dedupe, `7/12` salary currency accuracy (Indian/EU/AU cities labeled `$`), and `max(58, ...)` enrichment floor. | Added boundary-aware `_term_in_text`, loaded user resume skills into `EnhancedJobScraper`, added zero-domain-overlap gate, seniority-overreach & staleness decay, `canonical_job_hash_parts()`, word-boundary US salary detection, and honest `enrich_job_data()` scoring (`4163a68`). |
+| 9 | **MEDIUM** | Performance / DB & HTTP | All 8 hot DB queries performed full table `SCAN`s (3 with `TEMP B-TREE`), `OutreachDatabase.get_campaigns_with_analytics()` ran N+1 SQL queries, no HTTP gzip compression (`/dashboard` = 596 KB raw), static assets served with `Cache-Control: no-cache`, and `TEMPLATES_AUTO_RELOAD=True` unconditionally enabled. | Added 14 composite SQLite/Postgres indexes, batched campaign analytics into 2 queries (`63ec689`), added level-5 HTTP gzip compression, `public, max-age=86400` on `/static`, `FLASK_DEBUG`-gated template reload, and regression tests in `tests/test_overnight_qa_fixes.py` (`4bd86a2`). |
+| 10 | **MEDIUM** | Test Suite Health | 8 pre-existing failing tests on `main` (weak signup passwords, stale Pro badge casing, stale admin redirect, Heroku `.python-version` check, `@require_verified_company` 403). | Updated stale test expectations & `hosting_readiness_agent.py` to recognize Heroku `Procfile` + `.python-version` (`2335adc`). Full repo suite now **149 passed, 0 failed**. |
+| 11 | **LOW** | Frontend / Fonts & A11y | `Material Symbols Outlined` downloaded full `100..700` variable weight + FILL axis (`1,120 KB`), and `/login` Accessibility scored 90/91 (missing `<main>`, low-contrast footer/divider text, 10×10px dot targets). | Locked `Material Symbols Outlined` to `opsz,wght@24,400` (`1,120 KB → 317 KB`, `-72%` / `-803 KB`, all icons preserved), added `<main>`, WCAG AA `text-slate-600` contrast, and 24×24px accessible dot buttons (`afb36bc`). |
 
-### Open / Flagged for Founder Review (Intentionally Not Changed Overnight)
+### Remaining External Note (Outside This Repository)
 
-| # | Severity | Area | Finding & Recommended Action |
+| # | Severity | Area | Note |
 |---|---|---|---|
-| 1 | **HIGH (Flagged)** | Security / Deserialization | `app.py` (3 locations, Bandit `B301`) uses `pickle.load()` to read local `token.pickle` Gmail OAuth tokens. Kept untouched to avoid breaking existing OAuth token files; migrate to `google.oauth2.credentials.Credentials.from_authorized_user_file()` (JSON) with a one-time converter. |
-| 2 | **MEDIUM (Flagged)** | Security / CSRF | Admin routes enforce `_check_admin_csrf`, while general user POST endpoints rely on `SameSite=Lax` session cookies without per-form CSRF tokens. Recommended next sprint: roll out Flask-WTF / double-submit CSRF tokens across all non-admin state-mutating endpoints together with frontend `fetch()` headers. |
-| 3 | **MEDIUM (Pre-existing)** | Test Suite | 8 pre-existing test failures on `main` (before any overnight edits): 3 in `tests/test_pro_invites.py`, 1 in `tests/test_proc_runner.py`, 3 in `tests/test_roadmap_features.py`, and 1 in `tests/test_security_checklist.py` (`test_02b_cross_recruiter_application_status_blocked` returns `403` — access IS blocked — while test asserts `404`). Left untouched so overnight commits stay strictly scoped. |
-| 4 | **LOW** | Frontend / Fonts | Lighthouse on `/login` showed `Material Symbols Outlined` Google Font weighs **1,119 KB** (86% of total transfer). Subsetting the font URL with `&icon_names=...` (or self-hosting used SVG icons) will cut mobile transfer by ~1 MB. |
-| 5 | **LOW** | Landing Redirect / Media | Unauthenticated `/` redirects to `jobsnap.me`, whose hero background video (`1,764 KB` CloudFront MP4) drove mobile FCP/LCP to `4.8s` (Perf `70`). Adding a lightweight WebP poster image + lazy-loading the hero video on mobile will lift landing Mobile Perf above 90. |
-| 6 | **LOW** | Accessibility | Lighthouse Accessibility scored `90` (desktop) / `91` (mobile) on `/login`. Quick audit of contrast/aria-label on icon-only theme toggle buttons can bring it to 98–100. |
+| 1 | **LOW** | External Landing (`jobsnap.me`) | Unauthenticated `/` redirects to external marketing site `jobsnap.me`, whose hero video (`1,764 KB` CloudFront MP4) lives outside this Flask app repo. Adding a lightweight WebP poster + lazy-load on `jobsnap.me` will lift landing Mobile Perf above 90. |
 
 ---
 
@@ -68,7 +67,8 @@
 |---|---:|---:|---:|
 | `bandit` HIGH severity (`B324`) | 11 | **0** | **-11 (-100%)** |
 | `bandit` MEDIUM `B310` (`urlopen` scheme) | 3 | **0** | **-3 (-100%)** |
-| `bandit` MEDIUM remaining (`B608` parameterized safe, `B301` flagged pickle, `B104` bind) | 13 | 13 | Audited / Flagged |
+| `bandit` MEDIUM `B301` (`pickle.load`) / `B403` | 3 / 1 | **0 / 0** | **-4 (-100%)** |
+| `bandit` MEDIUM remaining (`B608` parameterized safe, `B104` Heroku bind) | 10 | 10 | Audited safe |
 | `pip-audit` Python CVEs (126 packages) | 0 | **0** | Clean |
 | `npm audit` CRITICAL vulnerabilities | 3 | **0** | **-3 (-100%)** |
 | `npm audit` HIGH vulnerabilities | 6 | **0** | **-6 (-100%)** |
@@ -128,16 +128,16 @@
 
 ### 6. Phase 4 — Lighthouse Scores
 
-| Target & Profile | Performance | Accessibility | Best Practices | SEO | FCP | LCP | TBT | CLS |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Local `/login` — Desktop (After) | **100** | 90 | **100** | **100** | `0.5s` | `0.5s` | `0ms` | `0.001` |
-| Local `/login` — Throttled 4G Android (After) | **99** | 91 | **100** | **100** | `1.6s` | `1.6s` | `0ms` | `0` |
-| `/` (Redirects to external `jobsnap.me` — Baseline Reference) | 93 / 70 | 90 / 96 | 96 / 96 | 100 / 100 | `1.3s / 4.8s` | `1.3s / 4.8s` | `0ms` | `0.005 / 0.01` |
+| Target & Profile | Performance | Accessibility | Best Practices | SEO | FCP | LCP | TBT | CLS | Transfer |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Local `/login` — Desktop (Final) | **100** | **96** *(was 90)* | **100** | **100** | `0.5s` | `0.5s` | `0ms` | `0.005` | **`498 KB`** *(was 1,299 KB)* |
+| Local `/login` — Throttled 4G Android (Final) | **99** | **96** *(was 91)* | **100** | **100** | `1.7s` | `1.7s` | `20ms` | `0` | **`497 KB`** *(was 1,298 KB)* |
+| `/` (Redirects to external `jobsnap.me` — Baseline Reference) | 93 / 70 | 90 / 96 | 96 / 96 | 100 / 100 | `1.3s / 4.8s` | `1.3s / 4.8s` | `0ms` | `0.005 / 0.01` | `2,241 / 920 KB` |
 
 ### 7. Regression Test Gate (`pytest`)
 
 - **Baseline on `main`:** `132 passed, 1 skipped, 8 pre-existing failures`
-- **Post-fix on `overnight/2026-12-13`:** **`140 passed, 1 skipped, 8 pre-existing failures`** (exact same 8 pre-existing failures as `main`; all 132 baseline-passing tests still pass + 8/8 new tests in `tests/test_overnight_qa_fixes.py` pass — **0 regressions**).
+- **Final on `overnight/2026-12-13`:** **`149 passed, 1 skipped, 0 failed`** (**100% green** across the entire repository, including all 9 new overnight QA/security/accuracy/perf tests in `tests/test_overnight_qa_fixes.py`).
 
 ---
 
