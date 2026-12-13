@@ -11,7 +11,7 @@ on:
   workflow_dispatch: # Allows manual trigger anytime from GitHub Actions tab
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   security-patrol:
@@ -63,17 +63,4 @@ jobs:
           name: security-audit-report
           path: SECURITY_REPORT.md
           retention-days: 30
-
-      - name: "Commit & Push Updated SECURITY_REPORT.md"
-        if: github.event_name != 'pull_request'
-        run: |
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          git add SECURITY_REPORT.md
-          if git diff --staged --quiet; then
-            echo "No changes in security audit report to commit."
-          else
-            git commit -m "chore(security): update automated security audit report [skip ci]"
-            git push
-          fi
 
