@@ -306,8 +306,7 @@ class ProInviteTests(unittest.TestCase):
 
         with patch.dict(os.environ, {"MAIL_SERVER": "", "MAIL_USERNAME": "", "MAIL_PASSWORD": ""}), \
              patch("app.os.path.exists", return_value=True), \
-             patch("app.open", unittest.mock.mock_open(read_data=b"token"), create=True), \
-             patch("app.pickle.load", return_value=fake_creds), \
+             patch("app._load_google_token_json", return_value=fake_creds), \
              patch("app.build", return_value=mock_service), \
              patch("app.smtplib.SMTP") as smtp:
             response = self.client.post("/admin/pro-invites", data={

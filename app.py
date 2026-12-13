@@ -12,7 +12,6 @@ import json
 import logging
 import math
 import os
-import pickle
 import random
 import re
 import secrets
@@ -7833,6 +7832,22 @@ class ApplicationFiller:
             return False
 
 
+def _load_google_token_json(token_path: str = 'token.json'):
+    """Safely load local Google OAuth credentials from JSON (never uses pickle)."""
+    if not token_path or not os.path.exists(token_path):
+        return None
+    from google.oauth2.credentials import Credentials as OAuthCredentials
+    return OAuthCredentials.from_authorized_user_file(token_path)
+
+
+def _save_google_token_json(creds, token_path: str = 'token.json') -> None:
+    """Persist Google OAuth credentials as JSON."""
+    if not creds or not token_path:
+        return
+    with open(token_path, 'w', encoding='utf-8') as fh:
+        fh.write(creds.to_json())
+
+
 class GoogleCalendarManager:
     """Enhanced Google Calendar integration for job application tracking."""
     def __init__(self, user_id: Optional[int] = None):
@@ -7849,7 +7864,7 @@ class GoogleCalendarManager:
         self._initialize_calendar()
     
     def authenticate_calendar(self):
-        """Authenticate with Google Calendar API using per-user OAuth credentials or shared token.pickle."""
+        """Authenticate with Google Calendar API using per-user OAuth credentials or shared token.json."""
         creds = None
 
         # 1. Prefer per-user OAuth token captured during Google Sign-In / Sign-Up
@@ -7867,17 +7882,17 @@ class GoogleCalendarManager:
                 logger.warning(f"Could not restore per-user Google Calendar token for user {self.user_id}: {e}")
                 creds = None
 
-        # 2. Fall back to shared local token.pickle (desktop/CLI flow)
+        # 2. Fall back to shared local token.json (desktop/CLI flow)
         if not creds or not creds.valid:
             creds = None
-            if os.path.exists('token.pickle'):
+            if os.path.exists('token.json'):
                 try:
-                    with open('token.pickle', 'rb') as token:
-                        creds = pickle.load(token)
+                    creds = _load_google_token_json('token.json')
                     if creds and creds.expired and creds.refresh_token:
                         creds.refresh(Request())
+                        _save_google_token_json(creds, 'token.json')
                 except Exception as e:
-                    logger.warning(f"Failed to load/refresh token.pickle for Calendar: {e}")
+                    logger.warning(f"Failed to load/refresh token.json for Calendar: {e}")
                     creds = None
 
         if not creds or not creds.valid:
@@ -8425,9 +8440,12 @@ class SmartEmailer:
 
     def authenticate_gmail(self):
         creds = None
-        if os.path.exists('token.pickle'):
-            with open('token.pickle', 'rb') as token:
-                creds = pickle.load(token)
+        if os.path.exists('token.json'):
+            try:
+                creds = _load_google_token_json('token.json')
+            except Exception as e:
+                logger.warning(f"Failed to load token.json for Gmail: {e}")
+                creds = None
         
         # Check if we have the required scopes
         if creds and creds.valid:
@@ -8453,8 +8471,7 @@ class SmartEmailer:
                     logger.critical(f"Failed to authenticate with Google APIs: {e}")
                     return None
         
-            with open('token.pickle', 'wb') as token:
-                pickle.dump(creds, token)
+            _save_google_token_json(creds, 'token.json')
         
         return build('gmail', 'v1', credentials=creds)
 
@@ -9058,7 +9075,7 @@ class JobHunter:
     ) -> None:
         """Run optional email digest and Google Calendar deadline sync asynchronously."""
         clean_recipients = [r.strip() for r in (email_recipients or '').split(',') if r.strip()]
-        has_google_creds = bool(self.db.get_user_google_token(self.user_id) or os.path.exists('token.pickle'))
+        has_google_creds = bool(self.db.get_user_google_token(self.user_id) or os.path.exists('token.json'))
         should_sync_calendar = bool(deadline_jobs and has_google_creds)
         should_send_email = bool(clean_recipients and jobs)
 
@@ -9494,13 +9511,12 @@ def _parse_invite_entries():
 
 
 def _send_mime_via_gmail_token(message: MIMEMultipart) -> bool:
-    """Send a MIME message via existing non-interactive Gmail OAuth credentials."""
-    token_path = 'token.pickle'
+    """Send a MIME message via existing non-interactive Gmail OAuth credentials (JSON)."""
+    token_path = 'token.json'
     if not os.path.exists(token_path):
         return False
 
-    with open(token_path, 'rb') as token_file:
-        creds = pickle.load(token_file)
+    creds = _load_google_token_json(token_path)
 
     allowed_scopes = {'https://www.googleapis.com/auth/gmail.send', 'https://mail.google.com/'}
     if creds and getattr(creds, 'scopes', None) and not (set(creds.scopes) & allowed_scopes):
@@ -9509,8 +9525,7 @@ def _send_mime_via_gmail_token(message: MIMEMultipart) -> bool:
     if creds and not creds.valid and creds.expired and creds.refresh_token:
         creds.refresh(Request())
         try:
-            with open(token_path, 'wb') as token_file:
-                pickle.dump(creds, token_file)
+            _save_google_token_json(creds, token_path)
         except OSError as exc:
             logger.warning(f"Could not persist refreshed Gmail token: {exc}")
 
@@ -14771,10 +14786,11 @@ def test_calendar():
 def reauth_google():
     """Force re-authentication with Google APIs to get all required scopes."""
     try:
-        # Delete existing token to force re-auth
-        if os.path.exists('token.pickle'):
-            os.remove('token.pickle')
-            logger.info("Deleted existing token.pickle for re-authentication")
+        # Delete existing token files to force clean JSON re-auth
+        for old_tok in ('token.json', 'token.pickle'):
+            if os.path.exists(old_tok):
+                os.remove(old_tok)
+                logger.info(f"Deleted existing {old_tok} for re-authentication")
         
         # Force new authentication
         emailer = SmartEmailer()
